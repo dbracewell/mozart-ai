@@ -45,6 +45,27 @@ describe("mozart init", () => {
     expect(g("log", "--format=%s", "mozart/integration").trim()).toBe("Initial commit (mozart init)");
   });
 
+  it("brings its .gitignore commit on main into an existing integration branch", async () => {
+    const repo = tempRepo();
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: repo, encoding: "utf8" }).trim();
+    await initProject(repo, { testCommand: "true" });
+    // A later Mozart adds an ignore entry: init commits it on main, where the integration branch lacks it.
+    writeFileSync(
+      join(repo, ".gitignore"),
+      readFileSync(join(repo, ".gitignore"), "utf8").replace(".mozart/lock\n", ""),
+    );
+    g("commit", "-qam", "drop an entry");
+    g("branch", "-f", "mozart/integration", "main");
+    const res = await initProject(repo, { provider: "github" });
+    expect(res.notes.join("\n")).toMatch(/merged main into mozart\/integration/);
+    expect(
+      execFileSync("git", ["merge-base", "--is-ancestor", "main", "mozart/integration"], { cwd: repo })
+        .length,
+    ).toBe(0);
+    expect(g("show", "mozart/integration:.gitignore")).toContain(".mozart/lock");
+    expect(g("worktree", "list")).not.toMatch(/mozart-init-/);
+  });
+
   it("refuses a directory that is not a git repo", async () => {
     await expect(initProject(tempDir())).rejects.toThrow(/not a git repository/);
   });

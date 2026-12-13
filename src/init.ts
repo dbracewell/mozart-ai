@@ -1,5 +1,6 @@
 // `mozart init`: creates the .mozart/ ledger and the integration branch (docs/04-workflow.md step 1).
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   loadProjectConfig,
@@ -56,6 +57,30 @@ function ensureGitignore(repo: string): boolean {
   const sep = current && !current.endsWith("\n") ? "\n" : "";
   writeFileSync(p, `${current}${sep}${current ? "\n" : ""}# Mozart\n${missing.join("\n")}\n`);
   return true;
+}
+
+/**
+ * Brings the commit init just made on main into an existing integration branch, so the sprint's promote
+ * PR (integration → main) does not conflict on it (Phase 3 exit run). Done in a temporary worktree; a
+ * conflict is aborted and reported, never resolved here.
+ */
+async function mergeIntoIntegration(repo: string, main: string, integration: string): Promise<string> {
+  if ((await gitTry(repo, ["merge-base", "--is-ancestor", main, integration])).ok)
+    return `${integration} already contains ${main}`;
+  const wt = mkdtempSync(join(tmpdir(), "mozart-init-"));
+  rmSync(wt, { recursive: true, force: true });
+  const added = await gitTry(repo, ["worktree", "add", "-q", wt, integration]);
+  if (!added.ok)
+    return `could not merge ${main} into ${integration} (${added.stderr.trim().split("\n")[0]}): merge it before the sprint`;
+  try {
+    const merged = await gitTry(wt, ["merge", "-q", "--no-edit", "--no-verify", main]);
+    if (merged.ok)
+      return `merged ${main} into ${integration}, so the promote PR includes the .gitignore change`;
+    await gitTry(wt, ["merge", "--abort"]);
+    return `merging ${main} into ${integration} conflicts: merge it by hand before the sprint, or the promote PR will conflict`;
+  } finally {
+    await gitTry(repo, ["worktree", "remove", "--force", wt]);
+  }
 }
 
 export async function initProject(
@@ -117,6 +142,12 @@ export async function initProject(
       "# Project brief\n\n(The Program Manager fills this in after the interview.)\n",
     );
 
-  await ensureIntegrationBranch(repo, config.git.integration_branch, config.git.main_branch);
+  const integration = config.git.integration_branch;
+  const hadIntegration = (
+    await gitTry(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${integration}`])
+  ).ok;
+  await ensureIntegrationBranch(repo, integration, config.git.main_branch);
+  if (hadIntegration && ignoreChanged && head === config.git.main_branch)
+    notes.push(await mergeIntoIntegration(repo, head, integration));
   return { created: !existed, config, notes };
 }

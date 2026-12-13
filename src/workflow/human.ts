@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import { parseDocument } from "yaml";
 import { projectConfigPath, type ProjectConfig } from "../config/project.ts";
 import { gitTry } from "../git/git.ts";
+import { withBodyFile } from "../git/providers/exec.ts";
+import { createProvider, deleteRemoteBranch } from "../git/providers/index.ts";
 import { removeWorktree } from "../git/worktree.ts";
 import { atomicWrite, type Ledger } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
@@ -114,12 +116,33 @@ export async function cancelStory(ledger: Ledger, project: ProjectConfig, id: st
       },
     );
   s.worktree = undefined;
+  const closed = await closeStoryPr(ledger, project, s);
   transition(ledger, s, "cancelled", "cancelled by the human");
   record(ledger, "cancel", id);
   const dependents = ledger
     .stories()
     .filter((x) => x.depends_on.includes(id) && !TERMINAL.includes(x.status));
+  const done = `${id} cancelled.${closed ? ` ${closed}` : ""}`;
   return dependents.length
-    ? `${id} cancelled. These depend on it and cannot start: ${dependents.map((d) => d.id).join(", ")}.`
-    : `${id} cancelled.`;
+    ? `${done} These depend on it and cannot start: ${dependents.map((d) => d.id).join(", ")}.`
+    : done;
+}
+
+/** Closes a cancelled story's open PR on the forge and deletes its branch there; a failure is reported, not thrown. */
+async function closeStoryPr(ledger: Ledger, project: ProjectConfig, s: Story): Promise<string | undefined> {
+  const provider = s.pr?.state === "open" ? createProvider(ledger.repo, project) : undefined;
+  if (!s.pr || !provider) return undefined;
+  const n = s.pr.number;
+  try {
+    await withBodyFile(`Closed by Mozart: ${s.id} was cancelled by the human.\n`, (f) =>
+      provider.comment(n, f),
+    );
+    await provider.close(n);
+    if (s.branch) await deleteRemoteBranch(ledger.repo, project.git.remote, s.branch);
+    s.pr = { ...s.pr, state: "closed", waiting: undefined };
+    ledger.appendEvent("pr.closed", { story: s.id, data: { number: n, url: s.pr.url } });
+    return `Closed PR #${n}.`;
+  } catch (e) {
+    return `PR #${n} is still open: ${(e as Error).message}`;
+  }
 }

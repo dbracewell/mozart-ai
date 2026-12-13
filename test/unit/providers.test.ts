@@ -278,3 +278,27 @@ describe("Gitea provider", () => {
     expect(JSON.parse(bodies[0]!)).toEqual({ Do: "squash" });
   });
 });
+
+describe("focusLog", () => {
+  it("keeps the failing test and its error from a gh --log-failed log, not the passing tests", async () => {
+    const { focusLog } = await import("../../src/workflow/cloud-merge.ts");
+    const { readFileSync } = await import("node:fs");
+    const log = readFileSync(new URL("../fixtures/ci/gh-log-failed.txt", import.meta.url), "utf8");
+    const out = focusLog(log, 4000);
+    expect(out.startsWith("Failed step: test / Run npm test\n")).toBe(true);
+    expect(out).toContain("✖ CI canary");
+    expect(out).toContain("AssertionError [ERR_ASSERTION]: CI canary");
+    expect(out).toContain("##[error]Process completed with exit code 1.");
+    expect(out).not.toMatch(/\d{4}-\d\d-\d\dT[\d:.]+Z/);
+    expect(out).not.toContain("readJsonBody rejects bodies over 1 MiB");
+    expect(out.length).toBeLessThan(log.length / 5);
+  });
+
+  it("falls back to the tail when no line looks like a failure", async () => {
+    const { focusLog } = await import("../../src/workflow/cloud-merge.ts");
+    const log = Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n");
+    const out = focusLog(log, 100);
+    expect(out).toMatch(/line 499$/);
+    expect(out.length).toBeLessThan(110);
+  });
+});

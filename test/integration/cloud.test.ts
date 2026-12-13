@@ -10,7 +10,9 @@ import { computeMetrics } from "../../src/report/metrics.ts";
 import { renderStatus, statusView } from "../../src/report/views.ts";
 import { Serve } from "../../src/server/serve.ts";
 import { buildState } from "../../src/server/state.ts";
+import { loadProjectConfig } from "../../src/config/project.ts";
 import { Engine } from "../../src/workflow/engine.ts";
+import { cancelStory } from "../../src/workflow/human.ts";
 import { promoteItem } from "../../src/workflow/needs-you.ts";
 import { sprintProject, type FakeProject } from "../helpers/project.ts";
 import { RESULT_DONE } from "../helpers/tmp.ts";
@@ -240,6 +242,24 @@ describe("cloud merge (fake GitHub)", () => {
     const s = p.ledger.readStory("S-001");
     expect(s.status).toBe("escalated");
     expect(s.history.at(-1)!.reason).toMatch(/CI on PR #1 did not finish within 0.005 minutes/);
+  });
+
+  it("closes a cancelled story's PR and deletes its branch on the forge", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"], pendingPolls: 100_000 }] },
+      project: { git: { ci_timeout_minutes: 0.005, promote_pr: false } },
+    });
+    expect((await engine(p).e.run()).status).toBe("needs_you");
+    const branch = p.ledger.readStory("S-001").branch!;
+    expect(p.forge!.git("branch", "--list", branch)).not.toBe("");
+    const msg = await cancelStory(p.ledger, loadProjectConfig(p.repo), "S-001");
+    expect(msg).toBe("S-001 cancelled. Closed PR #1.");
+    const pr = p.forge!.state().prs[0]!;
+    expect(pr.state).toBe("CLOSED");
+    expect(pr.comments.at(-1)).toMatch(/S-001 was cancelled by the human/);
+    expect(p.forge!.git("branch", "--list", branch)).toBe("");
+    expect(p.ledger.readStory("S-001").pr).toMatchObject({ state: "closed" });
   });
 
   it("finishes a PR that a human merged on the forge", async () => {

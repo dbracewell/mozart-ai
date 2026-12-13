@@ -243,6 +243,11 @@ function mergePr(s: FakeForgeState, pr: FakePr, method: "squash" | "merge" | "re
   pr.state = "MERGED";
 }
 
+function closePr(pr: FakePr): void {
+  if (pr.state === "MERGED") fail(`Pull request #${pr.number} can't be closed because it was already merged`);
+  pr.state = "CLOSED";
+}
+
 function createIssue(s: FakeForgeState, title: string, body: string, labels: string[]): FakeIssue {
   s.nextNumber ??= 1;
   const issue: FakeIssue = { number: s.nextNumber++, title, body, labels, state: "OPEN" };
@@ -352,6 +357,10 @@ function gh(s: FakeForgeState, argv: string[]): string {
     const f = opt("--body-file", "-F");
     if (f) pr.body = read(f);
     return `${HOST}/${s.repo}/pull/${pr.number}\n`;
+  }
+  if (a === "pr" && b === "close") {
+    closePr(findPr(s, argv[2]));
+    return "";
   }
   if (a === "pr" && b === "comment") {
     findPr(s, argv[2]).comments.push(read(opt("--body-file", "-F")) || (opt("--body", "-b") ?? ""));
@@ -516,6 +525,10 @@ function glab(s: FakeForgeState, argv: string[]): string {
     pr.title = opt("--title", "-t") ?? pr.title;
     pr.body = opt("--description", "-d") ?? pr.body;
     return `${url(pr.number)}\n`;
+  }
+  if (a === "mr" && b === "close") {
+    closePr(findPr(s, argv[2]));
+    return "";
   }
   if (a === "mr" && b === "note") {
     findPr(s, argv[2]).comments.push(opt("--message", "-m") ?? "");
@@ -683,6 +696,7 @@ function tea(s: FakeForgeState, argv: string[]): string {
     if (method === "PATCH") {
       if (typeof body.title === "string") pr.title = body.title;
       if (typeof body.body === "string") pr.body = body.body;
+      if (body.state === "closed") closePr(pr);
     }
     return JSON.stringify(gtPr(s, pr));
   }

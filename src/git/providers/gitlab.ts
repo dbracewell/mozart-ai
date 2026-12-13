@@ -232,6 +232,10 @@ export class GitLabProvider implements GitProvider {
     await this.glab(["mr", "note", String(n), "-m", readFileSync(bodyFile, "utf8")]);
   }
 
+  async close(n: number): Promise<void> {
+    await this.glab(["mr", "close", String(n)]);
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     const argv = ["mr", "merge", String(n), "--yes"];
     if (method === "squash") argv.push("--squash");

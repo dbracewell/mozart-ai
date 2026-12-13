@@ -227,6 +227,10 @@ export class GiteaProvider implements GitProvider {
     });
   }
 
+  async close(n: number): Promise<void> {
+    await this.api("PATCH", `${await this.base()}/pulls/${n}`, { state: "closed" });
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     await this.api("POST", `${await this.base()}/pulls/${n}/merge`, { Do: method });
   }

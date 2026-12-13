@@ -95,6 +95,8 @@ export interface GitProvider {
   reviewComments(n: number, since?: string): Promise<string[]>;
   comment(n: number, bodyFile: string): Promise<void>;
   merge(n: number, method: MergeMethod): Promise<void>;
+  /** Closes a change request without merging it (a cancelled story). */
+  close(n: number): Promise<void>;
   createIssue?(o: IssueInput): Promise<{ number: number; url: string }>;
   updateIssue?(n: number, o: IssueInput): Promise<void>;
 }

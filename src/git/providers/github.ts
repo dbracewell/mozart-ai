@@ -267,6 +267,10 @@ export class GitHubProvider implements GitProvider {
     await this.gh(["pr", "comment", String(n), "--body-file", bodyFile]);
   }
 
+  async close(n: number): Promise<void> {
+    await this.gh(["pr", "close", String(n)]);
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     // Not --delete-branch: gh would also delete and switch local branches, which the worktrees use.
     await this.gh(["pr", "merge", String(n), `--${method}`]);

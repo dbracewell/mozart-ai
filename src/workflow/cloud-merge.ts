@@ -40,7 +40,48 @@ export interface CloudContext {
 }
 
 const MAX_ROUNDS = 3;
-const LOG_CAP = 6000;
+const LOG_CAP = 4000;
+
+// "job<TAB>step<TAB>2026-12-13T17:26:11.4505063Z text", as `gh run view --log-failed` prints it.
+const GH_PREFIX = /^([^\t\n]*)\t([^\t\n]*)\t\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
+const FAILING =
+  /✖|✗|\bnot ok\b|\bFAIL(ED)?\b|\bError\b|Assertion|\bexpected\b|##\[error\]|exit code [1-9]|panic|Traceback/i;
+
+// Passing test lines name errors too ("rejects bad input with an Error"): never a reason to keep a line.
+const PASSING = /^\s*(✔|✓|ok \d|ℹ|PASS\b)/;
+
+/**
+ * The part of a failed CI log an engineer needs: the failing lines with a little context, with the
+ * job and step named once instead of on every line. Falls back to the tail when nothing matches.
+ */
+export function focusLog(log: string, max: number): string {
+  const steps = new Set<string>();
+  const lines = log.split("\n").map((l) => {
+    const m = GH_PREFIX.exec(l);
+    if (!m) return l;
+    steps.add(`${m[1]} / ${m[2]}`);
+    return l.slice(m[0].length);
+  });
+  const keep = new Set<number>();
+  lines.forEach((l, i) => {
+    if (!FAILING.test(l) || PASSING.test(l)) return;
+    for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 6); j++) keep.add(j);
+  });
+  const head = steps.size ? `Failed step: ${[...steps].join(", ")}\n` : "";
+  let body: string;
+  if (!keep.size) body = lines.join("\n");
+  else {
+    const out: string[] = [];
+    let last = -1;
+    for (const i of [...keep].sort((a, b) => a - b)) {
+      if (last >= 0 && i > last + 1) out.push("…");
+      out.push(lines[i]!);
+      last = i;
+    }
+    body = out.join("\n");
+  }
+  return head + (body.length > max ? `…\n${body.slice(-max)}` : body);
+}
 
 const isAncestor = async (repo: string, a: string, b: string) =>
   (await gitTry(repo, ["merge-base", "--is-ancestor", a, b])).ok;
@@ -222,7 +263,7 @@ async function waitForPr(
     if (cr.rollup === "failure") {
       const failures = (s.pr?.ci_failures ?? 0) + 1;
       record(ctx, s, cr, { waiting: undefined, ci_failures: failures });
-      const log = await ctx.provider.failedCheckLog(cr, LOG_CAP);
+      const log = focusLog(await ctx.provider.failedCheckLog(cr, LOG_CAP * 4), LOG_CAP);
       return {
         status: "ci_failed",
         checks: cr.checks.filter((c) => c.state === "failure").map((c) => c.name),
