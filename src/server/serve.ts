@@ -4,6 +4,13 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { CHAT_DIR, PmConversation, type TurnRunner } from "../chat/pm-conversation.ts";
+import { firstAgent, ROLE } from "../config/team.ts";
+import { Notifier, type NotifierOptions } from "../notify.ts";
+import { computeMetrics } from "../report/metrics.ts";
+import { facts } from "../report/report.ts";
+import { runRole, succeeded } from "../workflow/runner.ts";
 import type { Team } from "../config/team.ts";
 import { LedgerError, type Ledger } from "../ledger/ledger.ts";
 import { Engine } from "../workflow/engine.ts";
@@ -32,6 +39,8 @@ export interface ServeOptions {
   engine?: boolean;
   log?: (line: string) => void;
   pollMs?: number;
+  /** Notifier overrides (tests). */
+  notifier?: Partial<NotifierOptions>;
 }
 
 export class CommandError extends Error {
@@ -56,6 +65,8 @@ export class Serve {
   readonly team: Team;
   readonly token = randomBytes(16).toString("hex");
   readonly hub: StreamHub;
+  readonly notifier: Notifier;
+  readonly chat: PmConversation;
   private readonly opts: ServeOptions;
   private readonly log: (line: string) => void;
   private server: Server | undefined;
@@ -77,6 +88,16 @@ export class Serve {
     this.opts = opts;
     this.log = opts.log ?? (() => {});
     this.hub = new StreamHub(rt.ledger);
+    this.hub.follow(join(rt.ledger.repo, CHAT_DIR, "pm.jsonl"), "chat");
+    this.notifier = new Notifier(rt.ledger, rt.project, {
+      url: undefined,
+      log: (l) => this.log(l),
+      ...opts.notifier,
+    });
+    this.hub.onEvent = (ev) => void this.notifier.event(ev);
+    this.chat = new PmConversation(rt.ledger.repo, this.pmTurnRunner(), {
+      facts: () => facts(rt.ledger, computeMetrics(rt.ledger)),
+    });
     if (opts.readOnly) this.state = "read_only";
   }
 
@@ -94,6 +115,7 @@ export class Serve {
       engine: this.state,
       message: this.message,
       planning: this.planning,
+      chatBusy: this.chat?.isBusy ?? false,
     };
   }
 
@@ -117,6 +139,7 @@ export class Serve {
       this.server!.listen(this.opts.port ?? 0, "127.0.0.1", () => resolve());
     });
     this.port = (this.server.address() as AddressInfo).port;
+    this.notifier.url = this.url;
     if (!this.opts.readOnly) this.ledger.acquireLock("serve", { port: this.port, token: this.token });
     this.hub.start(this.opts.pollMs);
     if (!this.opts.readOnly && this.opts.engine !== false) this.loopDone = this.loop();
@@ -172,6 +195,47 @@ export class Serve {
     this.dirty = true;
     if (this.engine) this.engine.refresh(stories);
     else this.wakeUp();
+  }
+
+  /** PM turns from the dashboard run through runRole: recorded, enforced and costed like any run. */
+  private pmTurnRunner(): TurnRunner {
+    return async (prompt, session) => {
+      const agent = firstAgent(this.team, ROLE.pm);
+      const out = await runRole(this.rt, {
+        kind: "pm",
+        agent,
+        cwd: this.ledger.repo,
+        prompt,
+        resumeSessionId: session,
+      });
+      const r = out.result;
+      return {
+        ok: succeeded(out),
+        finalText: r.finalText,
+        agentResult: r.agentResult,
+        error: out.record.reason ?? (r.outcome !== "completed" ? r.outcome : undefined),
+        sessionId: r.sessionId,
+        usage: out.usage,
+        violations: r.violations ?? [],
+        run: out.record.id,
+      };
+    };
+  }
+
+  /** Runs a PM turn in the background; its messages reach the dashboard over the stream. */
+  private chatTurn(text: string | undefined, o: { wrapUp?: boolean } = {}): string {
+    if (this.chat.isBusy) throw new CommandError("the PM is still answering", 409);
+    void this.chat.send(text, o).then(
+      (t) => {
+        if (t.status === "drafted")
+          this.ledger.appendEvent("features.drafted", { data: { source: "dashboard" } });
+        if (t.status === "changed") this.ledger.appendEvent("features.changed", { data: { files: t.files } });
+        this.hub.sendServe(this.status());
+      },
+      (e: unknown) => this.log(`PM chat failed: ${(e as Error).message}`),
+    );
+    this.hub.sendServe(this.status());
+    return "The PM is thinking...";
   }
 
   // ---- commands ----
@@ -255,6 +319,16 @@ export class Serve {
       if (rej.length) this.ledger.setLearningStatus(rej, "rejected", { reason: "rejected by the human" });
       return `Accepted ${acc.length}, rejected ${rej.length}.`;
     },
+    chat: (b) => {
+      const text = typeof b.text === "string" && b.text.trim() ? b.text.trim() : undefined;
+      if (!text && b.wrapUp !== true && this.chat.state()?.turns) throw new CommandError("text is required");
+      return this.chatTurn(text, { wrapUp: b.wrapUp === true });
+    },
+    "chat-reset": () => {
+      if (this.chat.isBusy) throw new CommandError("the PM is still answering", 409);
+      const s = this.chat.reset();
+      return s.mode === "discover" ? "New product interview." : "New conversation with the PM.";
+    },
     "follow-ups": (b) => {
       const ids = strs(b.dismiss);
       return `Dismissed ${this.ledger.setFollowUpStatus(ids, "dismissed").length}.`;
@@ -306,6 +380,12 @@ export class Serve {
         const text = readDoc(this.ledger, decodeURIComponent(path.slice("/api/docs/".length)));
         return text === undefined ? send(res, 404, { error: "no such document" }) : send(res, 200, { text });
       }
+      if (path === "/api/chat")
+        return send(res, 200, {
+          state: this.chat.state() ?? { mode: this.chat.defaultMode(), turns: 0 },
+          messages: this.chat.messages().slice(-300),
+          busy: this.chat.isBusy,
+        });
       if (path === "/api/learnings") return send(res, 200, this.ledger.learnings());
       if (path === "/api/follow-ups") return send(res, 200, this.ledger.followUps());
       const file = staticFile(path);

@@ -35,12 +35,16 @@ export async function fakeProject(
     `defaults:\n  harness: "${h}"\n  timeout_minutes: 1\n  stall_minutes: 1\nroles:\n  tester: { count: 1, harness: "${h}", permissions: reviewer }\n  security_engineer: { count: 1, harness: "${h}", permissions: reviewer }\n${opts.team ?? ""}`,
   );
   {
-    // No retro unless a test asks for one: most scenarios have no Scrum Master retro turn.
+    // No retro unless a test asks for one (most scenarios have no Scrum Master retro turn), and no
+    // desktop notifications from tests.
     const { parse, stringify } = await import("yaml");
     const { readFileSync } = await import("node:fs");
     const p = join(repo, ".mozart/project.yaml");
     const { deepMerge } = await import("../../src/config/team.ts");
-    const merged = deepMerge(parse(readFileSync(p, "utf8")), { workflow: { retro: false } });
+    const merged = deepMerge(parse(readFileSync(p, "utf8")), {
+      workflow: { retro: false },
+      notifications: { desktop: false },
+    });
     writeFileSync(p, stringify(opts.project ? deepMerge(merged, opts.project) : merged));
   }
   const ctx = await loadContext(repo);

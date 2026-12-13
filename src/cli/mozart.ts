@@ -10,7 +10,7 @@ import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
 import { computeMetrics } from "../report/metrics.ts";
-import { writeReport } from "../report/report.ts";
+import { facts, writeReport } from "../report/report.ts";
 import { renderBoard, renderStatus, statusView } from "../report/views.ts";
 import { forwardToServe, Serve } from "../server/serve.ts";
 import { Engine } from "../workflow/engine.ts";
@@ -131,11 +131,14 @@ program
 const chat = program.command("chat").description("talk to a planning agent");
 chat
   .command("pm")
-  .description("product interview with the Program Manager; writes .mozart/product/{vision,features}.md")
+  .description(
+    "talk with the Program Manager: a product interview first (writes .mozart/product/), then status and changes",
+  )
   .option("--harness <id>", "claude-code | agy | fake:<scenario.json>", "claude-code")
   .option("--model <model>")
   .option("--cwd <dir>", "project directory", ".")
   .option("--brief <file>", "draft from a written brief instead of interviewing")
+  .option("--continue", "carry on the last conversation (also the dashboard's) instead of starting a new one")
   .action(async (o) => {
     const repo = resolve(o.cwd);
     // Use the team's PM settings when the project is set up and no harness/model was given.
@@ -153,6 +156,13 @@ chat
       input: process.stdin,
       output: process.stdout,
       brief: o.brief === undefined ? undefined : readFileSync(resolve(o.brief), "utf8"),
+      continue: !!o.continue,
+      facts: new Ledger(repo).exists()
+        ? () => {
+            const ledger = new Ledger(repo);
+            return facts(ledger, computeMetrics(ledger));
+          }
+        : undefined,
     });
     const basis = res.usage.costUsd === undefined ? undefined : (await adapter.probe()).costBasis;
     const cost =

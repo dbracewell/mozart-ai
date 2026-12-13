@@ -22,6 +22,8 @@ export interface ServeStatus {
   message?: string;
   /** Set while `plan` runs in the server. */
   planning?: boolean;
+  /** A PM chat turn is running. */
+  chatBusy?: boolean;
 }
 
 export interface StoryCard {

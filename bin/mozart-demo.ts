@@ -53,6 +53,7 @@ writeFileSync(
   const doc = parseDocument(readFileSync(p, "utf8"));
   doc.setIn(["workflow", "retro"], false);
   doc.setIn(["workflow", "max_retries"], 1);
+  doc.setIn(["notifications", "desktop"], false);
   writeFileSync(p, doc.toString());
 }
 
@@ -92,6 +93,18 @@ const eng = (id: string, ms: number): FakeTurn => ({
   final: done(`built ${id}`),
 });
 const turns: FakeTurn[] = [
+  {
+    when: "The human says",
+    steps: [
+      ...think(2000, "Reading the facts.", "cat .mozart/product/features.md", 0.03),
+      {
+        write: ".mozart/product/features.md",
+        content:
+          "# Features\n\n## F-1 Add, list and complete todos (must)\n- todos persist in a file\n\n## F-2 Import (should)\n- import todos from CSV\n\n## F-3 Tags (should)\n- a todo can have tags; list filters by tag\n",
+      },
+    ],
+    final: `The sprint is going well: **5 of 8 stories** are done. I added **F-3 Tags** to the features as a *should*; please review and approve the features again so the next sprint can plan it.\n\n${block({ status: "done", summary: "status and F-3" })}`,
+  },
   // reviewer and triage prompts include the story heading too, so their turns come first
   {
     when: "Role: Tester",

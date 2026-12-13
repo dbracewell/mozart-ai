@@ -3,9 +3,21 @@ import { h, type ComponentChildren } from "preact";
 import htm from "htm";
 import { marked } from "marked";
 import { STATUS_LABEL, statusTone } from "./lib/format.ts";
+import { normalizeTemplate } from "./lib/template.ts";
 import type { StoryStatus } from "./lib/types.ts";
 
-export const html = htm.bind(h);
+const raw = htm.bind(h);
+const normalized = new WeakMap<TemplateStringsArray, TemplateStringsArray>();
+
+export const html = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+  let s = normalized.get(strings);
+  if (!s) {
+    const out = normalizeTemplate(strings);
+    s = Object.assign(out, { raw: out }) as unknown as TemplateStringsArray;
+    normalized.set(strings, s);
+  }
+  return raw(s, ...values);
+}) as typeof raw;
 
 const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

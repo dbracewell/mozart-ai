@@ -1,6 +1,13 @@
 // One store for the dashboard: /api/state plus the server-sent event stream.
 import { useEffect, useState } from "preact/hooks";
-import type { ActivityLine, DashboardState, LedgerEvent, ServeStatus } from "./lib/types.ts";
+import type {
+  ActivityLine,
+  ChatInfo,
+  ChatMessage,
+  DashboardState,
+  LedgerEvent,
+  ServeStatus,
+} from "./lib/types.ts";
 
 declare global {
   interface Window {
@@ -20,6 +27,7 @@ export interface Store {
   connected: boolean;
   events: LedgerEvent[];
   activity: ActivityLine[];
+  chat?: ChatInfo;
   toasts: Toast[];
   /** When a needs-you item first appeared (by its text), for "new" highlighting. */
   seenAt: Map<string, number>;
@@ -54,6 +62,16 @@ export async function getJson<T>(path: string): Promise<T> {
   const body = (await r.json()) as T & { error?: string };
   if (!r.ok) throw new Error(body.error ?? `${r.status}`);
   return body;
+}
+
+/** The PM conversation (loaded when the chat view opens, then kept current by the stream). */
+export async function loadChat(): Promise<void> {
+  try {
+    store.chat = await getJson<ChatInfo>("/api/chat");
+    changed();
+  } catch (e) {
+    toast("error", (e as Error).message);
+  }
 }
 
 let toastId = 0;
@@ -160,9 +178,15 @@ export function connect(): void {
     store.activity = [line, ...store.activity].slice(0, MAX_ACTIVITY);
     changed();
   });
+  es.addEventListener("chat", (m) => {
+    const msg = JSON.parse((m as MessageEvent).data as string) as ChatMessage;
+    if (store.chat) store.chat = { ...store.chat, messages: [...store.chat.messages, msg] };
+    void loadChat();
+  });
   es.addEventListener("serve", (m) => {
     const s = JSON.parse((m as MessageEvent).data as string) as ServeStatus;
     if (store.state) store.state = { ...store.state, serve: s };
+    if (store.chat && store.chat.busy !== !!s.chatBusy) store.chat = { ...store.chat, busy: !!s.chatBusy };
     if (s.message && s.engine !== "running" && s.engine !== "planning") toast("ok", s.message);
     refreshSoon();
   });

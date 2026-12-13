@@ -167,3 +167,16 @@ describe("events", () => {
     expect(describeEvent({ seq: 3, ts: "", type: "followup.recorded" })).toBe("followup recorded");
   });
 });
+
+describe("html templates", () => {
+  it("keeps a space where a formatter wrapped text, and drops breaks between tags", async () => {
+    const { normalizeTemplate } = await import("../../web/lib/template.ts");
+    expect(normalizeTemplate(["<p>\n  Changed\n  ", "\n  </p>"])).toEqual(["<p> Changed ", " </p>"]); // as HTML: block layout collapses the leading space;
+    expect(normalizeTemplate(["<div>\n  <h3>A</h3>\n  <p>", " ·\n  ", "</p>\n</div>"])).toEqual([
+      "<div><h3>A</h3><p>",
+      " · ",
+      "</p></div>",
+    ]);
+    expect(normalizeTemplate(["them.\n   <a>x</a>"])).toEqual(["them. <a>x</a>"]);
+  });
+});

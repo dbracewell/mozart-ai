@@ -59,6 +59,8 @@ export class StreamHub {
   private readonly live = new Map<string, LiveRun>();
   private timer: NodeJS.Timeout | undefined;
   private heartbeat: NodeJS.Timeout | undefined;
+  /** Other JSON-lines files to stream: each new line is sent as `event`. */
+  private readonly extra: { path: string; event: string }[] = [];
   /** Called for every new ledger event (the server uses it for notifications and engine wakes). */
   onEvent?: (ev: MozartEvent) => void;
 
@@ -74,8 +76,14 @@ export class StreamHub {
     return join(this.ledger.runDir(run), "activity.jsonl");
   }
 
+  /** Streams new lines of a JSON-lines file as `event` (call before start). */
+  follow(path: string, event: string): void {
+    this.extra.push({ path, event });
+  }
+
   start(intervalMs = 400): void {
     this.tail.skipToEnd(this.eventsPath);
+    for (const x of this.extra) this.tail.skipToEnd(x.path);
     for (const r of this.ledger.runs())
       if (!r.finished_at) {
         this.live.set(r.id, { id: r.id, story: r.story, agent: r.agent, kind: r.kind });
@@ -118,6 +126,14 @@ export class StreamHub {
       this.send("ledger", ev);
       this.onEvent?.(ev);
     }
+    for (const x of this.extra)
+      for (const line of this.tail.lines(x.path)) {
+        try {
+          this.send(x.event, JSON.parse(line));
+        } catch {
+          // ignore a malformed line
+        }
+      }
     for (const r of [...this.live.values()]) {
       for (const line of this.tail.lines(this.activityPath(r.id))) {
         try {

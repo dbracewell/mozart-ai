@@ -158,8 +158,13 @@ function Next({ st }: { st: DashboardState }) {
           : s.engine === "paused"
             ? html`<h3>Paused</h3>
                 <p>Running agents were stopped; resume to continue the sprint.</p>`
-            : html`<h3>Nothing needs you</h3>
-                <p>${st.next ?? ""}</p>`
+            : !st.gates.featuresDrafted
+              ? html`<h3>Start with the product</h3>
+                  <p>
+                    Tell the Program Manager what you want to build: <a href="#/chat">open the PM chat</a>.
+                  </p>`
+              : html`<h3>Nothing needs you</h3>
+                  <p>${st.next ?? ""}</p>`
     }
     <div class="row">
       ${

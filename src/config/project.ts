@@ -63,6 +63,17 @@ export const ProjectConfigSchema = z.object({
       on_exceeded: z.literal("pause_and_escalate").default("pause_and_escalate"),
     })
     .prefault({}),
+  /** Pings when something waits on the human (src/notify.ts); sent by `mozart serve`. */
+  notifications: z
+    .object({
+      desktop: z.boolean().default(true),
+      /** POSTs JSON with a Slack/Discord-compatible `text` field. */
+      webhook: z.url().optional(),
+      on: z
+        .array(z.enum(["gate", "needs_human", "budget", "sprint_done", "report"]))
+        .default(["gate", "needs_human", "budget", "sprint_done", "report"]),
+    })
+    .prefault({}),
   memory: z
     .object({
       commit_ledger: z.boolean().default(true),

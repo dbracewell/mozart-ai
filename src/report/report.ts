@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { displayText } from "../chat/pm-chat.ts";
 import { firstAgent, ROLE, type Team } from "../config/team.ts";
 import { cap } from "../context/broker.ts";
-import { LAYOUT } from "../ledger/ledger.ts";
+import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import { needsYou } from "../workflow/needs-you.ts";
 import { failureText, runRole, succeeded, type Runtime } from "../workflow/runner.ts";
 import { computeMetrics, fmtCost, type Metrics } from "./metrics.ts";
@@ -23,8 +23,8 @@ function overall(m: Metrics, blocked: number): string {
 }
 
 /** The facts the PM writes from: stories with their outcome, open questions, escalations. */
-function facts(rt: Runtime, m: Metrics): string {
-  const stories = rt.ledger.stories();
+export function facts(ledger: Ledger, m: Metrics): string {
+  const stories = ledger.stories();
   const lines = stories.map((s) => {
     const extra =
       s.status === "done"
@@ -38,7 +38,7 @@ function facts(rt: Runtime, m: Metrics): string {
     `Numbers (computed by Mozart; quote them, do not recompute):\n${renderMetricsTable(m)}`,
     `Stories:\n${cap(lines.join("\n"), 12_000, "stories")}`,
     `Open follow-ups (review findings and engineers' notes, candidates for the next sprint):\n${
-      rt.ledger
+      ledger
         .followUps()
         .filter((u) => u.status === "open")
         .map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`)
@@ -88,7 +88,7 @@ export async function writeReport(
       kind: "report",
       agent: pm,
       cwd: rt.ledger.repo,
-      prompt: `${REPORT_TASK}\n\n${facts(rt, m)}`,
+      prompt: `${REPORT_TASK}\n\n${facts(rt.ledger, m)}`,
     });
     if (succeeded(res)) narrative = displayText(res.result.finalText);
     else

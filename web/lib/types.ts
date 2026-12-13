@@ -144,6 +144,22 @@ export interface ServeStatus {
   engine: "running" | "idle" | "paused" | "planning" | "stopping" | "read_only";
   message?: string;
   planning?: boolean;
+  chatBusy?: boolean;
+}
+
+export interface ChatMessage {
+  at: string;
+  role: "human" | "pm" | "system";
+  text: string;
+  files?: string[];
+  run?: string;
+  costUsd?: number;
+}
+
+export interface ChatInfo {
+  state: { mode: "discover" | "steer"; turns: number; drafted?: boolean; session?: string };
+  messages: ChatMessage[];
+  busy: boolean;
 }
 
 export interface DashboardState {

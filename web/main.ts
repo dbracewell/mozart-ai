@@ -5,6 +5,7 @@ import { command, config, connect, useStore } from "./store.ts";
 import { html } from "./ui.ts";
 import { Activity } from "./views/activity.ts";
 import { Board } from "./views/board.ts";
+import { Chat } from "./views/chat.ts";
 import { Costs } from "./views/costs.ts";
 import { Docs } from "./views/docs.ts";
 import { Graph } from "./views/graph.ts";
@@ -89,6 +90,7 @@ function Header() {
 
 const NAV: { key: string; label: string }[] = [
   { key: "", label: "Needs you" },
+  { key: "chat", label: "PM chat" },
   { key: "board", label: "Board" },
   { key: "graph", label: "Plan" },
   { key: "activity", label: "Activity" },
@@ -131,6 +133,8 @@ function Page({ route }: { route: string[] }) {
     case undefined:
     case "needs":
       return html`<${NeedsYou} />`;
+    case "chat":
+      return html`<${Chat} />`;
     case "board":
       return html`<${Board} />`;
     case "graph":
