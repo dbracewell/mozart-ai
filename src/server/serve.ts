@@ -1,6 +1,8 @@
 // `mozart serve`: one long-running process per project that serves the dashboard and runs the engine
 // whenever there is work (docs/02-architecture.md, "Runtime model"). Human actions arrive as HTTP
 // commands (from the dashboard, or forwarded by the CLI) and call the same functions as the CLI.
+import { LedgerIndex } from "../ledger/index.ts";
+import { DOC_KINDS } from "../memory/search.ts";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -439,6 +441,18 @@ export class Serve {
           busy: this.chat.isBusy,
         });
       if (path === "/api/learnings") return send(res, 200, this.ledger.learnings());
+      if (path === "/api/search") {
+        const q = url.searchParams.get("q") ?? "";
+        const kind = url.searchParams.get("kind");
+        const kinds = DOC_KINDS.filter((k) => k === kind);
+        const idx = LedgerIndex.open(this.ledger);
+        try {
+          const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20) || 20);
+          return send(res, 200, idx.search(q, { kinds, limit }));
+        } finally {
+          idx.close();
+        }
+      }
       if (path === "/api/follow-ups") return send(res, 200, this.ledger.followUps());
       const file = staticFile(path);
       if (file) {

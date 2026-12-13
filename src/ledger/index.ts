@@ -5,6 +5,16 @@ import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LAYOUT, type Ledger } from "./ledger.ts";
+import {
+  collectDocs,
+  DOC_KINDS,
+  ftsQuery,
+  KIND_WEIGHT,
+  memorySources,
+  type DocKind,
+  type SearchHit,
+  type SearchOptions,
+} from "../memory/search.ts";
 import type { Learning } from "./schemas.ts";
 
 const SCHEMA = `
@@ -17,6 +27,8 @@ CREATE TABLE runs (id TEXT PRIMARY KEY, kind TEXT, role TEXT, agent TEXT, harnes
 CREATE TABLE events (seq INTEGER PRIMARY KEY, ts TEXT, type TEXT, story TEXT, run TEXT, data TEXT);
 CREATE VIRTUAL TABLE learnings USING fts5(id UNINDEXED, text, tags, status UNINDEXED, source UNINDEXED,
   created UNINDEXED);
+CREATE VIRTUAL TABLE docs USING fts5(kind UNINDEXED, ref UNINDEXED, title, text, tags, story UNINDEXED,
+  tokenize = 'porter unicode61');
 `;
 
 /** A cheap fingerprint of the ledger files the index is built from. */
@@ -28,6 +40,7 @@ function signature(ledger: Ledger): string {
   if (existsSync(stories))
     for (const f of readdirSync(stories).sort()) parts.push(`${f}:${stat(join(stories, f))}`);
   for (const id of ledger.runIds()) parts.push(`${id}:${stat(join(ledger.runDir(id), "run.json"))}`);
+  for (const p of memorySources(ledger)) parts.push(stat(p));
   return parts.join("|");
 }
 
@@ -69,7 +82,7 @@ export class LedgerIndex {
   rebuild(): void {
     const db = this.db;
     db.exec("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS stories; DROP TABLE IF EXISTS runs;");
-    db.exec("DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS learnings;");
+    db.exec("DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS learnings; DROP TABLE IF EXISTS docs;");
     db.exec(SCHEMA);
     db.exec("BEGIN");
     try {
@@ -114,6 +127,9 @@ export class LedgerIndex {
       const ln = db.prepare("INSERT INTO learnings VALUES (?, ?, ?, ?, ?, ?)");
       for (const l of this.ledger.learnings())
         ln.run(l.id, l.text, l.tags.join(" "), l.status, l.source, l.created);
+      const dc = db.prepare("INSERT INTO docs VALUES (?, ?, ?, ?, ?, ?)");
+      for (const d of collectDocs(this.ledger))
+        dc.run(d.kind, d.ref, d.title, d.text, d.tags.join(" "), d.story ?? null);
       db.prepare("INSERT INTO meta VALUES ('signature', ?)").run(signature(this.ledger));
       db.exec("COMMIT");
     } catch (e) {
@@ -145,6 +161,43 @@ export class LedgerIndex {
       created: string;
     }[];
     return rows.map((r) => ({ ...r, tags: r.tags ? r.tags.split(" ") : [] }));
+  }
+
+  /** Full-text search over the project's memory, ranked by bm25 times the kind's weight. */
+  search(query: string, opts: SearchOptions = {}): SearchHit[] {
+    const q = ftsQuery(query);
+    if (!q) return [];
+    const kinds = opts.kinds?.length ? opts.kinds : [...DOC_KINDS];
+    const exclude = opts.exclude ?? [];
+    // bm25 is negative (lower is better); title and tags count more than body text.
+    const rows = this.db
+      .prepare(
+        `SELECT kind, ref, title, text, tags, story, bm25(docs, 0, 0, 2.0, 1.0, 2.0, 0) AS bm FROM docs
+         WHERE docs MATCH ? AND kind IN (${kinds.map(() => "?").join(",")})
+         ${exclude.length ? `AND (story IS NULL OR story NOT IN (${exclude.map(() => "?").join(",")}))` : ""}
+         ORDER BY bm LIMIT 200`,
+      )
+      .all(q, ...kinds, ...exclude) as {
+      kind: DocKind;
+      ref: string;
+      title: string;
+      text: string;
+      tags: string;
+      story: string | null;
+      bm: number;
+    }[];
+    return rows
+      .map((r) => ({
+        kind: r.kind,
+        ref: r.ref,
+        title: r.title,
+        text: r.text,
+        tags: r.tags ? r.tags.split(" ") : [],
+        ...(r.story ? { story: r.story } : {}),
+        score: -r.bm * KIND_WEIGHT[r.kind],
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, opts.limit ?? 10);
   }
 
   query<T>(sql: string, ...params: (string | number | null)[]): T[] {

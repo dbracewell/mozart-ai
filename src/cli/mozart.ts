@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { LedgerIndex } from "../ledger/index.ts";
+import { DOC_KINDS, type DocKind } from "../memory/search.ts";
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { Command } from "commander";
@@ -365,6 +367,35 @@ program
     const res = await writeReport(ctx.rt, ctx.team, { agent: o.agent });
     if (res.warning) console.log(`warning: ${res.warning}`);
     console.log(`Wrote ${res.path}`);
+  });
+
+program
+  .command("search")
+  .description("search the project's memory: learnings, review findings, stories, decisions, design, files")
+  .argument("<query...>", "words to search for")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--kind <kind>", `only one kind: ${DOC_KINDS.join(", ")}`)
+  .option("--limit <n>", "how many results", "10")
+  .action(async (query: string[], o: { cwd: string; kind?: string; limit: string }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    if (o.kind && !DOC_KINDS.includes(o.kind as DocKind)) {
+      console.error(`--kind must be one of: ${DOC_KINDS.join(", ")}`);
+      process.exit(2);
+    }
+    const idx = LedgerIndex.open(ledger);
+    try {
+      const hits = idx.search(query.join(" "), {
+        kinds: o.kind ? [o.kind as DocKind] : [],
+        limit: Number(o.limit) || 10,
+      });
+      if (!hits.length) console.log("Nothing found.");
+      for (const h of hits) {
+        const head = `${h.kind.padEnd(9)} ${h.ref}${h.title && h.title !== h.ref ? `  ${h.title}` : ""}`;
+        console.log(`${head}\n          ${h.text.replace(/\s+/g, " ").slice(0, 200)}`);
+      }
+    } finally {
+      idx.close();
+    }
   });
 
 program

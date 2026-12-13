@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
 import { Ledger } from "../../src/ledger/ledger.ts";
+import { LedgerIndex } from "../../src/ledger/index.ts";
 import { learningTags, overlap, similarLearning } from "../../src/memory/learnings.ts";
+import { ftsQuery, sections } from "../../src/memory/search.ts";
+import { Serve } from "../../src/server/serve.ts";
 import { aboutOf, buildRepoMap, renderRepoMap, symbolsOf } from "../../src/memory/repo-map.ts";
 import { scrub } from "../../src/util/redact.ts";
 import { Engine } from "../../src/workflow/engine.ts";
@@ -142,5 +145,110 @@ describe("repo map", () => {
     expect(text).toContain("- src/api.js [handler]");
     const tight = renderRepoMap(map, [], 420);
     expect(tight).toMatch(/more files\. Directories: \.\/ \(\d+\), src\/ \(2\)/);
+  });
+});
+
+describe("search over the project's memory", () => {
+  it("splits markdown into sections and builds safe FTS queries", () => {
+    expect(sections("# Title\nintro\n## A\na text\n### B\nb text\n")).toEqual([
+      ["Title", "intro"],
+      ["A", "a text"],
+      ["B", "b text"],
+    ]);
+    expect(ftsQuery('the "quoted" body-limit AND or NEAR(x)')).toBe('"quoted" OR "body-limit" OR "near"');
+    expect(ftsQuery("a an of")).toBe("");
+  });
+
+  it("indexes the ledger, weights kinds and leaves out the story's own documents", () => {
+    const l = new Ledger(tempRepo());
+    l.ensureLayout();
+    l.writeStory(
+      story("S-001", {
+        status: "done",
+        title: "Body limit for uploads",
+        summary: "Added a 1 MiB body limit",
+        reviews: [
+          {
+            at: "2026-12-13T00:00:00Z",
+            cycle: 0,
+            role: "security_engineer",
+            agent: "s",
+            run: "R-1",
+            verdict: "pass",
+            summary: "",
+            findings: ["the body limit is not tested with chunked uploads"],
+          },
+        ],
+      }),
+    );
+    l.addLearnings(["The body limit lives in src/http-util.js"], "R-2", ["S-001"]);
+    l.setLearningStatus(["L-1"], "accepted");
+    l.addLearnings(["A rejected body limit note"], "R-2", []);
+    l.writeText(
+      "product/decisions/ADR-0001-limits.md",
+      "# ADR-0001: Request limits\nBodies are capped at 1 MiB.\n",
+    );
+    l.writeText(
+      "design/architecture.md",
+      "# Arch\n## Limits\nThe body limit is 1 MiB.\n## Storage\nFiles.\n",
+    );
+    const idx = LedgerIndex.open(l, { memory: true });
+    const hits = idx.search("body limit");
+    expect(hits.map((h) => `${h.kind}:${h.ref}`).sort()).toEqual([
+      "decision:ADR-0001",
+      "design:architecture.md#Limits",
+      "finding:S-001/security_engineer/0.1",
+      "learning:L-1",
+      "story:S-001",
+    ]);
+    const rank = (k: string) => hits.findIndex((h) => h.kind === k);
+    expect(rank("learning")).toBeLessThan(rank("design"));
+    expect(
+      idx
+        .search("body limit", { exclude: ["S-001"] })
+        .map((h) => h.kind)
+        .sort(),
+    ).toEqual(["decision", "design", "learning"]);
+    expect(idx.search("body limit", { kinds: ["decision"] })[0]!.title).toBe("ADR-0001: Request limits");
+    idx.close();
+  });
+
+  it("gives the next story the findings reviewers made on a related one, and serves /api/search", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "Role: Security Engineer",
+            steps: [],
+            final: RESULT_DONE({ verdict: "pass", findings: ["[low] the parser trusts header sizes"] }),
+          },
+          { when: "Role: Tester", steps: [], final: RESULT_DONE({ verdict: "pass" }) },
+          eng("S-001"),
+          eng("S-002"),
+        ],
+      },
+      [
+        { id: "S-001", needs: ["security_engineer"], title: "Parse request headers" },
+        { id: "S-002", depends_on: ["S-001"], title: "Limit request header sizes in the parser" },
+      ],
+    );
+    expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
+    const second = p.ledger.runs().find((r) => r.kind === "implement" && r.story === "S-002")!;
+    const prompt = readFileSync(join(p.ledger.runDir(second.id), "prompt.md"), "utf8");
+    expect(prompt).toContain("### What reviewers found on related stories");
+    expect(prompt).toContain("- S-001 (security engineer): [low] the parser trusts header sizes");
+    expect(prompt).toContain("### Similar finished stories\n\n- S-001 Parse request headers");
+    const ctx = JSON.parse(readFileSync(join(p.ledger.runDir(second.id), "context.json"), "utf8"));
+    expect(ctx.findings).toEqual(["S-001/security_engineer/0.1"]);
+
+    const serve = new Serve(p.rt, p.team, { port: 0, engine: false });
+    await serve.start();
+    try {
+      const res = await fetch(new URL("/api/search?q=header+sizes&kind=finding", serve.url));
+      const hits = (await res.json()) as { ref: string }[];
+      expect(hits.map((h) => h.ref)).toEqual(["S-001/security_engineer/0.1"]);
+    } finally {
+      await serve.close();
+    }
   });
 });

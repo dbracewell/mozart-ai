@@ -97,7 +97,7 @@ const NAV: { key: string; label: string }[] = [
   { key: "team", label: "Team" },
   { key: "costs", label: "Costs" },
   { key: "docs", label: "Docs" },
-  { key: "learnings", label: "Learnings" },
+  { key: "learnings", label: "Memory" },
 ];
 
 function Nav({ at }: { at: string }) {

@@ -1,9 +1,72 @@
-// Learnings (what agents noted for next time) and follow-ups (review findings kept for later).
+// Memory: search over everything Mozart keeps, learnings (what agents noted for next time) and
+// follow-ups (review findings kept for later).
 import { useEffect, useState } from "preact/hooks";
 import { ago } from "../lib/format.ts";
-import type { FollowUp, Learning } from "../lib/types.ts";
+import type { FollowUp, Learning, SearchHit } from "../lib/types.ts";
 import { command, config, getJson, useStore } from "../store.ts";
 import { Empty, html, Section, StoryLink } from "../ui.ts";
+
+const KIND_LABEL: Record<string, string> = {
+  learning: "Learning",
+  finding: "Review finding",
+  story: "Story",
+  decision: "Decision",
+  design: "Design",
+  feature: "Feature",
+  follow_up: "Follow-up",
+  retro: "Retro",
+  file: "File",
+};
+
+function Search() {
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<SearchHit[] | undefined>();
+  const run = (e: Event) => {
+    e.preventDefault();
+    if (!q.trim()) return setHits(undefined);
+    void getJson<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}&limit=20`).then(setHits);
+  };
+  return html`<${Section}
+    title="Search"
+    aside=${html`<span class="muted small">What agents get from memory: learnings, review findings, stories, decisions, design, files.</span>`}
+  >
+    <form class="search" onSubmit=${run}>
+      <input
+        type="search"
+        placeholder="e.g. body limit, atomic write, CLI options"
+        value=${q}
+        onInput=${(e: Event) => setQ((e.target as HTMLInputElement).value)}
+      />
+      <button class="btn" type="submit">Search</button>
+    </form>
+    ${
+      hits === undefined
+        ? null
+        : hits.length
+          ? html`<table class="tbl">
+              <tbody>
+                ${hits.map(
+                  (h) =>
+                    html`<tr>
+                      <td class="nowrap"><span class="tag">${KIND_LABEL[h.kind] ?? h.kind}</span></td>
+                      <td class="nowrap">
+                        ${/^S-\d+$/.test(h.ref) ? html`<${StoryLink} id=${h.ref} />` : html`<b>${h.ref.length > 40 ? h.title : h.ref}</b>`}
+                      </td>
+                      <td>
+                        ${h.title && h.title !== h.ref && !h.ref.endsWith(h.title) ? html`<div>${h.title}</div>` : null}
+                        <div class="muted small">
+                          ${h.text.length > 260 ? `${h.text.slice(0, 260)}…` : h.text}
+                        </div>
+                        ${h.story && h.story !== h.ref ? html`<div class="muted small"><${StoryLink} id=${h.story} /></div>` : null}
+                      </td>
+                    </tr>`,
+                )}
+              </tbody>
+            </table>`
+          : html`<${Empty}>Nothing found.<//>`
+    }
+  <//>`;
+}
 
 export function Learnings() {
   const { state: st } = useStore();
@@ -24,12 +87,13 @@ export function Learnings() {
   const ro = config.readOnly;
   return html`<div class="page">
     <div class="page-head">
-      <h1>Learnings and follow-ups</h1>
+      <h1>Memory</h1>
       <label class="filter"
         ><input type="checkbox" checked=${showAll} onChange=${() => setShowAll(!showAll)} /> Show decided
         ones</label
       >
     </div>
+    <${Search} />
     <${Section}
       title="Follow-ups"
       aside=${html`<span class="muted small">Findings from passing reviews. Open ones are offered when the next sprint is planned.</span>`}
@@ -72,7 +136,7 @@ export function Learnings() {
                       <td>
                         ${l.text}
                         <div class="muted small">
-                          ${l.source}${l.tags.length ? ` · ${l.tags.join(", ")}` : ""}${l.reason ? ` · ${l.reason}` : ""}
+                          ${l.source}${l.tags.length ? ` · ${l.tags.join(", ")}` : ""}${l.similar_to ? ` · like ${l.similar_to}` : ""}${l.reason ? ` · ${l.reason}` : ""}
                         </div>
                       </td>
                       <td class="nowrap">

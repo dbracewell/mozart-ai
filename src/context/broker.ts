@@ -8,6 +8,7 @@ import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
 import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
 import { cachedRepoMap, renderRepoMap } from "../memory/repo-map.ts";
+import { storyQuery, type SearchHit } from "../memory/search.ts";
 import { designExcerpt } from "./design.ts";
 
 /** Characters per section (roughly 4 characters per token). */
@@ -16,7 +17,7 @@ export const CAPS = {
   design: 12_000,
   decisions: 4_000,
   dependencies: 4_000,
-  learnings: 2_000,
+  memory: 6_000,
   repoMap: 4_000,
   repoMapPlanning: 8_000,
   notes: 10_000,
@@ -154,19 +155,45 @@ export class ContextBroker {
     return renderRepoMap(map, story?.areas ?? [], max);
   }
 
-  learnings(story: Story): string {
-    if (!existsSync(this.ledger.path(LAYOUT.learnings))) return "";
+  /**
+   * "From the project's memory": what earlier work left that this story should know. Accepted learnings,
+   * review findings on related stories (pitfalls reviewers caught before), and similar finished
+   * stories (the decisions are their own section), found by full-text search on the story (src/memory/search.ts).
+   */
+  memory(query: string, exclude: string[] = []): string {
     const idx = LedgerIndex.open(this.ledger);
+    let hits: SearchHit[];
     try {
-      const found = idx.searchLearnings([story.title, ...story.areas, story.epic ?? ""], { limit: 5 });
-      this.note(
-        "learnings",
-        found.map((l) => l.id),
-      );
-      return cap(found.map((l) => `- ${l.text}`).join("\n"), CAPS.learnings, "learnings");
+      hits = idx.search(query, { kinds: ["learning", "finding", "story"], exclude, limit: 60 });
     } finally {
       idx.close();
     }
+    const top = (kind: string, n: number) => hits.filter((h) => h.kind === kind).slice(0, n);
+    const groups: [string, string, SearchHit[], (h: SearchHit) => string][] = [
+      ["learnings", "Learnings", top("learning", 6), (h) => `- ${h.ref}: ${h.text}`],
+      [
+        "findings",
+        "What reviewers found on related stories",
+        top("finding", 4),
+        (h) => `- ${h.story} (${h.title.split(" on ")[0]}): ${cap(h.text, 400, "finding")}`,
+      ],
+      [
+        "stories",
+        "Similar finished stories",
+        top("story", 3),
+        (h) => `- ${h.ref} ${h.title}: ${cap(h.text.split("\n").at(-1) ?? "", 300, "summary")}`,
+      ],
+    ];
+    const out: string[] = [];
+    for (const [kind, title, items, line] of groups) {
+      if (!items.length) continue;
+      this.note(
+        kind,
+        items.map((h) => (kind === "findings" ? h.ref : h.ref)),
+      );
+      out.push(`### ${title}\n\n${items.map(line).join("\n")}`);
+    }
+    return cap(out.join("\n\n"), CAPS.memory, "memory");
   }
 
   static renderNotes(notes: StoryNote[]): string {
@@ -230,7 +257,7 @@ export class ContextBroker {
         section("Decisions", this.decisions()),
         section("Already merged dependencies", this.dependencies(story, all)),
         section("Other stories in this sprint", this.sprintmates(story, all)),
-        section("Learnings from earlier stories", this.learnings(story)),
+        section("From the project's memory", this.memory(storyQuery(story), [story.id])),
         section(
           "Repository map (integration branch; your story's areas first)",
           this.repoMap(story, CAPS.repoMap),
@@ -350,6 +377,12 @@ export class ContextBroker {
               open.map((s) => `- ${s.id} [${s.status}] ${s.title}`).join("\n"),
             )
           : "",
+        section(
+          "From the project's memory",
+          this.memory(
+            [...next.followUps.map((u) => u.text), this.ledger.readText(LAYOUT.features) ?? ""].join(" "),
+          ),
+        ),
         next.followUps.length
           ? section(
               "Open follow-ups (review findings and engineers' notes)",

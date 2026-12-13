@@ -293,3 +293,14 @@ export interface Learning {
   created: string;
   reason?: string;
 }
+
+/** A search result from /api/search (src/memory/search.ts). */
+export interface SearchHit {
+  kind: string;
+  ref: string;
+  title: string;
+  text: string;
+  tags: string[];
+  story?: string;
+  score: number;
+}
