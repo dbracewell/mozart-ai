@@ -26,6 +26,20 @@ describe("permission profiles", () => {
     writeFileSync(join(repo, "new.ts"), "x");
     expect(await writeViolations(repo, PROFILES.planner)).toEqual(["README.md", "new.ts"]);
   });
+
+  it("sees a rename from a protected path into an allowed one", async () => {
+    const repo = tempRepo();
+    const { execFileSync } = await import("node:child_process");
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: repo });
+    writeFileSync(join(repo, "app.js"), "source code long enough to be detected as a rename\n".repeat(5));
+    git("add", ".");
+    git("commit", "-qm", "app");
+    mkdirSync(join(repo, "test"), { recursive: true });
+    git("mv", "app.js", "test/app.test.js");
+    git("commit", "-qm", "move");
+    // Reviewers may write tests only: the new path is allowed, removing app.js is not.
+    expect(await writeViolations(repo, PROFILES.reviewer, "HEAD~1")).toEqual(["app.js"]);
+  });
 });
 
 describe("filterEnv", () => {

@@ -453,7 +453,7 @@ program
       }
       const notes = ctx.ledger.promptNotes().filter((n) => n.status === "pending").length;
       console.log(
-        `Retro: ${res.accepted} learning(s) accepted, ${res.rejected} rejected; ${notes} prompt note(s) to approve (\`mozart prompt-notes\`).${res.report ? ` Report: ${res.report}` : ""}`,
+        `Retro: ${res.accepted} learning(s) accepted, ${res.rejected} rejected, ${res.retired} retired; ${notes} prompt note(s) to approve (\`mozart prompt-notes\`).${res.report ? ` Report: ${res.report}` : ""}`,
       );
     } finally {
       ctx.ledger.releaseLock();

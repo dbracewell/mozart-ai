@@ -146,8 +146,17 @@ export class ClaudeStreamParser implements StreamParser {
 }
 
 /** Permission profile → Claude Code flags. Write paths are also enforced after the run. */
-/** Git commands every shell-using role may run: inspecting and committing its own worktree. */
-export const GIT_COMMANDS = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
+/** Git commands every shell-using role may run: inspecting and committing its own worktree (deleting and renaming files included; writes are checked after the run). */
+export const GIT_COMMANDS = [
+  "git status",
+  "git diff",
+  "git log",
+  "git show",
+  "git add",
+  "git rm",
+  "git mv",
+  "git commit",
+];
 
 /** Shell builtins and read-only tools that are safe in any worktree. */
 export const SAFE_COMMANDS = [

@@ -14,6 +14,9 @@ export interface RetroResult {
   ok: boolean;
   accepted: number;
   rejected: number;
+  retired: number;
+  /** Prompt notes the retro proposed. */
+  notes: number;
   report?: string;
   error?: string;
 }
@@ -83,7 +86,7 @@ export async function runRetro(rt: Runtime, team: Team, sprint: Sprint): Promise
   if (!succeeded(res)) {
     const error = failureText(res);
     rt.ledger.appendEvent("retro.failed", { run: res.record.id, data: { sprint: sprint.id, error } });
-    return { ok: false, accepted: 0, rejected: 0, error };
+    return { ok: false, accepted: 0, rejected: 0, retired: 0, notes: 0, error };
   }
   const pending = new Set(
     rt.ledger
@@ -153,5 +156,5 @@ export async function runRetro(rt: Runtime, team: Team, sprint: Sprint): Promise
       notes: proposed.length,
     },
   });
-  return { ok: true, accepted, rejected, report };
+  return { ok: true, accepted, rejected, retired, notes: proposed.length, report };
 }

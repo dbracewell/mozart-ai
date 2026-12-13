@@ -41,7 +41,8 @@ export async function gitTry(
 
 /** Paths that differ from `base`: committed, staged, unstaged and untracked. Relative to the repo root. */
 export async function changedPaths(cwd: string, base = "HEAD"): Promise<string[]> {
-  const committedAndTracked = await git(cwd, ["diff", "--name-only", base]);
+  // --no-renames: a rename shows as its delete and its add, so moving a protected file out is caught.
+  const committedAndTracked = await git(cwd, ["diff", "--name-only", "--no-renames", base]);
   const untracked = await git(cwd, ["ls-files", "--others", "--exclude-standard"]);
   const all = `${committedAndTracked}\n${untracked}`
     .split("\n")
