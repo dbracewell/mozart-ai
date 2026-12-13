@@ -288,7 +288,8 @@ export interface Learning {
   text: string;
   tags: string[];
   source: string;
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "retired";
+  similar_to?: string;
   created: string;
   reason?: string;
 }

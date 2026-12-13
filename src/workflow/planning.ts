@@ -1,5 +1,6 @@
 // `mozart plan`: Tech Manager design, then Scrum Master backlog, then validation, normalisation and the
 // sprint plan (docs/04-workflow.md, "Phase 2 - Design and Plan").
+import { repoMap } from "../memory/repo-map.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -74,11 +75,14 @@ async function design(
 ): Promise<string | undefined> {
   const tm = firstAgent(team, ROLE.tm);
   log(`Tech Manager (${tm.name}, ${tm.harness}) is ${update ? "updating" : "writing"} the design...`);
+  if (update) await repoMap(rt.ledger, rt.project.git.integration_branch).catch(() => undefined);
+  const prompt = broker.designTask(update);
   let res = await runRole(rt, {
     kind: "design",
     agent: tm,
     cwd: rt.ledger.repo,
-    prompt: broker.designTask(update),
+    prompt,
+    context: broker.context(prompt),
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!succeeded(res) || res.result.agentResult!.status !== "done")

@@ -7,6 +7,7 @@ import type { ProjectConfig } from "../config/project.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
 import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
+import { cachedRepoMap, renderRepoMap } from "../memory/repo-map.ts";
 import { designExcerpt } from "./design.ts";
 
 /** Characters per section (roughly 4 characters per token). */
@@ -16,6 +17,8 @@ export const CAPS = {
   decisions: 4_000,
   dependencies: 4_000,
   learnings: 2_000,
+  repoMap: 4_000,
+  repoMapPlanning: 8_000,
   notes: 10_000,
   diff: 40_000,
 };
@@ -39,9 +42,16 @@ function section(title: string, body: string | undefined): string {
 
 const join2 = (parts: string[]): string => parts.filter(Boolean).join("\n\n");
 
+/** What the broker put in a prompt from the project's memory: ids by kind, written to the run's context.json. */
+export type PromptContext = Record<string, string[]>;
+
 export class ContextBroker {
   readonly ledger: Ledger;
   readonly project: ProjectConfig;
+  /** Ids noted while the current prompt is assembled. */
+  private noting: PromptContext = {};
+  /** Finished prompts' context, until the caller takes it. */
+  private readonly contexts = new Map<string, PromptContext>();
 
   constructor(ledger: Ledger, project: ProjectConfig) {
     this.ledger = ledger;
@@ -117,11 +127,42 @@ export class ContextBroker {
     );
   }
 
+  /** Notes ids of memory items put in the prompt being assembled. */
+  private note(kind: string, ids: string[]): void {
+    if (ids.length) this.noting[kind] = [...(this.noting[kind] ?? []), ...ids];
+  }
+
+  /** Ends a prompt: keeps what it used from memory for context(). */
+  private done(prompt: string): string {
+    if (Object.keys(this.noting).length) this.contexts.set(prompt, this.noting);
+    this.noting = {};
+    return prompt;
+  }
+
+  /** What a prompt built by this broker took from memory (once; then forgotten). */
+  context(prompt: string): PromptContext | undefined {
+    const c = this.contexts.get(prompt);
+    this.contexts.delete(prompt);
+    return c;
+  }
+
+  /** The repo map of the integration branch: entries under the story's areas first. */
+  repoMap(story: Story | undefined, max: number): string {
+    const map = cachedRepoMap(this.ledger);
+    if (!map) return "";
+    this.note("repo_map", [map.head.slice(0, 12)]);
+    return renderRepoMap(map, story?.areas ?? [], max);
+  }
+
   learnings(story: Story): string {
     if (!existsSync(this.ledger.path(LAYOUT.learnings))) return "";
     const idx = LedgerIndex.open(this.ledger);
     try {
       const found = idx.searchLearnings([story.title, ...story.areas, story.epic ?? ""], { limit: 5 });
+      this.note(
+        "learnings",
+        found.map((l) => l.id),
+      );
       return cap(found.map((l) => `- ${l.text}`).join("\n"), CAPS.learnings, "learnings");
     } finally {
       idx.close();
@@ -171,85 +212,106 @@ export class ContextBroker {
 
   /** Full prompt for an engineer starting (or restarting without a session) on a story. */
   implement(story: Story, all: Story[]): string {
-    return join2([
-      this.storyCard(story),
-      section(
-        "Working agreement",
-        [
-          `- You are in a git worktree on branch \`${story.branch ?? ""}\`, created from the integration branch with all dependencies merged.`,
-          `- Commit messages start with \`${story.id}:\`.`,
-          this.commandsLine(),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      ),
-      section("Project brief", this.brief()),
-      section("Design (from .mozart/design/architecture.md)", this.design(story)),
-      section("Decisions", this.decisions()),
-      section("Already merged dependencies", this.dependencies(story, all)),
-      section("Other stories in this sprint", this.sprintmates(story, all)),
-      section("Learnings from earlier stories", this.learnings(story)),
-      section("Notes from earlier attempts", ContextBroker.renderNotes(story.notes)),
-      "Implement the story now. Finish with the result block.",
-    ]);
+    return this.done(
+      join2([
+        this.storyCard(story),
+        section(
+          "Working agreement",
+          [
+            `- You are in a git worktree on branch \`${story.branch ?? ""}\`, created from the integration branch with all dependencies merged.`,
+            `- Commit messages start with \`${story.id}:\`.`,
+            this.commandsLine(),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        ),
+        section("Project brief", this.brief()),
+        section("Design (from .mozart/design/architecture.md)", this.design(story)),
+        section("Decisions", this.decisions()),
+        section("Already merged dependencies", this.dependencies(story, all)),
+        section("Other stories in this sprint", this.sprintmates(story, all)),
+        section("Learnings from earlier stories", this.learnings(story)),
+        section(
+          "Repository map (integration branch; your story's areas first)",
+          this.repoMap(story, CAPS.repoMap),
+        ),
+        section("Notes from earlier attempts", ContextBroker.renderNotes(story.notes)),
+        "Implement the story now. Finish with the result block.",
+      ]),
+    );
   }
 
   /** Prompt for a resumed engineer session: it already has the story, so only what is new. */
   followUp(story: Story, notes: StoryNote[]): string {
-    return join2([
-      `Story ${story.id} needs more work. Address the following, commit with the \`${story.id}:\` prefix, and finish with a new result block.`,
-      ContextBroker.renderNotes(notes),
-      this.project.commands.test ? `Mozart will run \`${this.project.commands.test}\` again afterwards.` : "",
-    ]);
+    return this.done(
+      join2([
+        `Story ${story.id} needs more work. Address the following, commit with the \`${story.id}:\` prefix, and finish with a new result block.`,
+        ContextBroker.renderNotes(notes),
+        this.project.commands.test
+          ? `Mozart will run \`${this.project.commands.test}\` again afterwards.`
+          : "",
+      ]),
+    );
   }
 
   review(story: Story, role: string, diff: string, stat: string): string {
-    return join2([
-      this.storyCard(story),
-      section("Engineer's summary", story.summary),
-      section("Commands", this.commandsLine()),
-      section("Project brief", this.brief()),
-      section(
-        "Change (diff against the integration branch)",
-        `${stat.trim()}\n\n\`\`\`diff\n${cap(diff, CAPS.diff, "diff")}\n\`\`\``,
-      ),
-      `Review this story as the ${role.replaceAll("_", " ")}. Finish with the result block including "verdict" and "findings".`,
-    ]);
+    return this.done(
+      join2([
+        this.storyCard(story),
+        section("Engineer's summary", story.summary),
+        section("Commands", this.commandsLine()),
+        section("Project brief", this.brief()),
+        section(
+          "Change (diff against the integration branch)",
+          `${stat.trim()}\n\n\`\`\`diff\n${cap(diff, CAPS.diff, "diff")}\n\`\`\``,
+        ),
+        `Review this story as the ${role.replaceAll("_", " ")}. Finish with the result block including "verdict" and "findings".`,
+      ]),
+    );
   }
 
   triage(story: Story): string {
-    return join2([
-      `An engineer working on story ${story.id} is blocked and asked:`,
-      story.questions.map((q) => `- ${q}`).join("\n"),
-      this.storyCard(story),
-      section(
-        "Where to look",
-        `The planning files are in ${MOZART_DIR}/product/ (features, decisions) and ${MOZART_DIR}/design/. The code is in this repository.`,
-      ),
-      'Answer in the result block\'s "answer" field with status "done", or reply with status "needs_input" if only the human can decide.',
-    ]);
+    return this.done(
+      join2([
+        `An engineer working on story ${story.id} is blocked and asked:`,
+        story.questions.map((q) => `- ${q}`).join("\n"),
+        this.storyCard(story),
+        section(
+          "Where to look",
+          `The planning files are in ${MOZART_DIR}/product/ (features, decisions) and ${MOZART_DIR}/design/. The code is in this repository.`,
+        ),
+        'Answer in the result block\'s "answer" field with status "done", or reply with status "needs_input" if only the human can decide.',
+      ]),
+    );
   }
 
   conflict(story: Story, basePrompt: string): string {
-    return join2([
-      basePrompt,
-      section("Project brief", this.brief()),
-      `Commit nothing; Mozart commits the resolution as \`${story.id}: resolve conflicts\`.`,
-    ]);
+    return this.done(
+      join2([
+        basePrompt,
+        section("Project brief", this.brief()),
+        `Commit nothing; Mozart commits the resolution as \`${story.id}: resolve conflicts\`.`,
+      ]),
+    );
   }
 
   designTask(update = false): string {
     const c = this.project.commands;
-    return join2([
-      `Project: ${this.project.project}.`,
-      update
-        ? "The human changed and re-approved .mozart/product/features.md after the current design was written, and part of the product is already built (see the merged stories below). Update the design for what is new or changed: edit architecture.md, add ADRs for new decisions, and add new epics (continue the E- numbering; leave existing epics as they are unless a feature changed them). Do not redesign what is built unless a feature requires it."
-        : "The human approved the features in .mozart/product/features.md. Write the technical design, ADRs, epics and .mozart/design/commands.yaml as your instructions describe.",
-      update ? section("Already built", this.builtSummary()) : "",
-      c.test
-        ? `The project's configured test command is \`${c.test}\`; keep it unless the design needs a different one.`
-        : "No test command is configured yet: choose one in commands.yaml.",
-    ]);
+    return this.done(
+      join2([
+        `Project: ${this.project.project}.`,
+        update
+          ? "The human changed and re-approved .mozart/product/features.md after the current design was written, and part of the product is already built (see the merged stories below). Update the design for what is new or changed: edit architecture.md, add ADRs for new decisions, and add new epics (continue the E- numbering; leave existing epics as they are unless a feature changed them). Do not redesign what is built unless a feature requires it."
+          : "The human approved the features in .mozart/product/features.md. Write the technical design, ADRs, epics and .mozart/design/commands.yaml as your instructions describe.",
+        update ? section("Already built", this.builtSummary()) : "",
+        update
+          ? section("Repository map (integration branch)", this.repoMap(undefined, CAPS.repoMapPlanning))
+          : "",
+        c.test
+          ? `The project's configured test command is \`${c.test}\`; keep it unless the design needs a different one.`
+          : "No test command is configured yet: choose one in commands.yaml.",
+      ]),
+    );
   }
 
   /** One line per finished story: what exists in the code already. */
@@ -278,34 +340,38 @@ export class ContextBroker {
       ]);
     const stories = this.ledger.stories();
     const open = stories.filter((s) => !["done", "merged", "cancelled"].includes(s.status));
-    return join2([
-      `Project: ${this.project.project}. Plan the next sprint: add stories for what the epics and features need that no existing story covers.`,
-      section("Already built", this.builtSummary()),
-      open.length
-        ? section(
-            "Unfinished stories (they stay in the backlog; do not rewrite them)",
-            open.map((s) => `- ${s.id} [${s.status}] ${s.title}`).join("\n"),
-          )
-        : "",
-      next.followUps.length
-        ? section(
-            "Open follow-ups (review findings and engineers' notes)",
-            `Turn the ones worth doing into stories (list their ids in the story's \`follow_ups\` field). Close the ones that finished stories already addressed (check the code): list them in the result block as \`"follow_ups_closed": [{"id": "U-3", "reason": "S-015 persists tags"}]\`. Leave the rest open.\n${next.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
-          )
-        : "",
-      [
-        ...rules,
-        `- Write only new story files, numbered from ${next.nextId}. Do not edit or delete existing story files.`,
-        "- New stories may depend on existing ones; finished stories count as already merged.",
-        "- If nothing needs doing, write no stories and say so in the summary.",
-      ].join("\n"),
-    ]);
+    return this.done(
+      join2([
+        `Project: ${this.project.project}. Plan the next sprint: add stories for what the epics and features need that no existing story covers.`,
+        section("Already built", this.builtSummary()),
+        open.length
+          ? section(
+              "Unfinished stories (they stay in the backlog; do not rewrite them)",
+              open.map((s) => `- ${s.id} [${s.status}] ${s.title}`).join("\n"),
+            )
+          : "",
+        next.followUps.length
+          ? section(
+              "Open follow-ups (review findings and engineers' notes)",
+              `Turn the ones worth doing into stories (list their ids in the story's \`follow_ups\` field). Close the ones that finished stories already addressed (check the code): list them in the result block as \`"follow_ups_closed": [{"id": "U-3", "reason": "S-015 persists tags"}]\`. Leave the rest open.\n${next.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
+            )
+          : "",
+        [
+          ...rules,
+          `- Write only new story files, numbered from ${next.nextId}. Do not edit or delete existing story files.`,
+          "- New stories may depend on existing ones; finished stories count as already merged.",
+          "- If nothing needs doing, write no stories and say so in the summary.",
+        ].join("\n"),
+      ]),
+    );
   }
 
   backlogRepair(errors: string[]): string {
-    return join2([
-      "Mozart validated the backlog and found these problems. Fix exactly these (edit or rewrite the story files), then reply with a new result block:",
-      errors.map((e) => `- ${e}`).join("\n"),
-    ]);
+    return this.done(
+      join2([
+        "Mozart validated the backlog and found these problems. Fix exactly these (edit or rewrite the story files), then reply with a new result block:",
+        errors.map((e) => `- ${e}`).join("\n"),
+      ]),
+    );
   }
 }

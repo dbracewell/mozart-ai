@@ -2,7 +2,9 @@
 // what happened, writes reports/<sprint>-retro.md, and decides every pending learning.
 import { firstAgent, ROLE, type Team } from "../config/team.ts";
 import { cap } from "../context/broker.ts";
-import { LAYOUT } from "../ledger/ledger.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import type { Sprint } from "../ledger/schemas.ts";
 import { computeMetrics } from "../report/metrics.ts";
 import { renderMetricsTable } from "../report/views.ts";
@@ -14,6 +16,23 @@ export interface RetroResult {
   rejected: number;
   report?: string;
   error?: string;
+}
+
+/** How many prompts each memory item was put in, from the runs' context.json. */
+export function retrievalCounts(ledger: Ledger, kind = "learnings"): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const id of ledger.runIds()) {
+    try {
+      const ctx = JSON.parse(readFileSync(join(ledger.runDir(id), "context.json"), "utf8")) as Record<
+        string,
+        string[]
+      >;
+      for (const x of ctx[kind] ?? []) counts.set(x, (counts.get(x) ?? 0) + 1);
+    } catch {
+      // no context.json: the run took nothing from memory
+    }
+  }
+  return counts;
 }
 
 export function retroPath(sprint: Sprint): string {
@@ -29,12 +48,17 @@ function retroPrompt(rt: Runtime, sprint: Sprint): string {
       .map((h) => `  - ${h.to}: ${h.reason ?? ""}`);
     return lines.length ? [`- ${s.id} ${s.title}`, ...lines] : [];
   });
-  const pending = ledger.learnings().filter((l) => l.status === "pending");
+  const all = ledger.learnings();
+  const pending = all.filter((l) => l.status === "pending");
+  const areas = new Set(stories.flatMap((s) => [s.id, ...(s.epic ? [s.epic] : []), ...s.areas]));
+  const uses = retrievalCounts(ledger);
+  const related = all.filter((l) => l.status === "accepted" && l.tags.some((t) => areas.has(t)));
   return [
     `Run the retro for ${sprint.id}. Write .mozart/${retroPath(sprint)} and decide every pending learning, as your instructions describe.`,
     `## Numbers (computed by Mozart)\n\n${renderMetricsTable(computeMetrics(ledger))}`,
     `## What went wrong\n\n${cap(trouble.join("\n") || "Nothing failed, blocked or escalated.", 8000, "history")}`,
-    `## Pending learnings (${pending.length})\n\n${cap(pending.map((l) => `- ${l.id} [${l.tags.join(", ")}]: ${l.text}`).join("\n") || "None.", 12000, "learnings")}`,
+    `## Pending learnings (${pending.length})\n\n${cap(pending.map((l) => `- ${l.id} [${l.tags.join(", ")}]${l.similar_to ? ` (like ${l.similar_to})` : ""}: ${l.text}`).join("\n") || "None.", 12000, "learnings")}`,
+    `## Accepted learnings for this sprint's areas (${related.length})\n\n${cap(related.map((l) => `- ${l.id} (in ${uses.get(l.id) ?? 0} prompts) [${l.tags.join(", ")}]: ${l.text}`).join("\n") || "None.", 8000, "accepted learnings")}`,
   ].join("\n\n");
 }
 
@@ -59,7 +83,21 @@ export async function runRetro(rt: Runtime, team: Team, sprint: Sprint): Promise
   );
   let accepted = 0;
   let rejected = 0;
+  let retired = 0;
+  const acceptedIds = new Set(
+    rt.ledger
+      .learnings()
+      .filter((l) => l.status === "accepted")
+      .map((l) => l.id),
+  );
   for (const d of res.result.agentResult!.decisions) {
+    if (d.decision === "retire") {
+      if (!acceptedIds.has(d.id)) continue;
+      acceptedIds.delete(d.id);
+      rt.ledger.setLearningStatus([d.id], "retired", { reason: d.reason });
+      retired++;
+      continue;
+    }
     if (!pending.has(d.id)) continue;
     pending.delete(d.id);
     const status = d.decision === "accept" ? "accepted" : "rejected";
@@ -70,7 +108,7 @@ export async function runRetro(rt: Runtime, team: Team, sprint: Sprint): Promise
   const report = rt.ledger.readText(retroPath(sprint)) ? `.mozart/${retroPath(sprint)}` : undefined;
   rt.ledger.appendEvent("retro.done", {
     run: res.record.id,
-    data: { sprint: sprint.id, accepted, rejected, undecided: pending.size, report },
+    data: { sprint: sprint.id, accepted, rejected, retired, undecided: pending.size, report },
   });
   return { ok: true, accepted, rejected, report };
 }

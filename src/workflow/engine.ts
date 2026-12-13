@@ -15,6 +15,7 @@ import { createProvider } from "../git/providers/index.ts";
 import type { GitProvider } from "../git/providers/types.ts";
 import { cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
 import { IssueMirror } from "./mirror.ts";
+import { repoMap } from "../memory/repo-map.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
@@ -175,6 +176,7 @@ export class Engine {
       this.ledger.appendEvent("sprint.started", { data: { sprint: sprint.id } });
     }
     this.ledger.appendEvent("engine.started", { data: { pid: process.pid } });
+    await this.refreshRepoMap();
     for (const s of this.stories.values()) this.mirror?.sync(s);
 
     for (;;) {
@@ -610,11 +612,11 @@ export class Engine {
       agent,
       cwd: wt.path,
       prompt,
+      context: this.broker.context(prompt),
       story: s.id,
       resumeSessionId: resume,
       allowedCommands: allowedCommands(this.project),
       budgetUsd: this.runBudget(s),
-      tags: [s.id, ...s.areas],
       onStart: (r) => {
         s.active = { run: r.id, kind: "implement", agent: agent.name };
         this.save(s);
@@ -759,7 +761,6 @@ export class Engine {
       story: s.id,
       allowedCommands: allowedCommands(this.project),
       budgetUsd: this.runBudget(s),
-      tags: [s.id, ...s.areas],
     });
     this.account(s, res);
     if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {
@@ -881,6 +882,7 @@ export class Engine {
     s.merged_sha = sha;
     this.to(s, "merged", how ?? sha.slice(0, 10));
     this.ledger.appendEvent("merge.merged", { story: s.id, data: { sha, pr: s.pr?.number } });
+    await this.refreshRepoMap();
     // Findings from passing reviews would otherwise reach no one (Phase 1 exit finding 3).
     const notes = s.reviews
       .filter((r) => r.cycle === s.review_cycles && r.verdict === "pass")
@@ -893,6 +895,15 @@ export class Engine {
     );
     s.worktree = undefined;
     this.to(s, "done");
+  }
+
+  /** Rebuilds the cached repo map when the integration branch moved; never fails the sprint. */
+  private async refreshRepoMap(): Promise<void> {
+    try {
+      await repoMap(this.ledger, this.integration);
+    } catch (e) {
+      this.log(`Could not build the repo map: ${(e as Error).message}`);
+    }
   }
 
   private conflicted(s: Story, files: string[]): void {

@@ -79,6 +79,7 @@ export interface StorySpec {
   needs?: string[];
   areas?: string[];
   accepted_risks?: string[];
+  title?: string;
 }
 
 /**

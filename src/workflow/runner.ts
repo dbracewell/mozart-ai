@@ -1,5 +1,6 @@
 // Runs one agent for the workflow and records it in the ledger: runs/R-xxxxxx/{run.json, prompt.md,
 // transcript.jsonl}, run.started / run.finished events, and learnings from the result block.
+import { learningTags } from "../memory/learnings.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { ActivityLog } from "./activity.ts";
 import { join, relative } from "node:path";
@@ -36,6 +37,8 @@ export interface RoleRun {
   allowedCommands?: string[];
   /** Override the per-run budget (e.g. what is left of the story budget). */
   budgetUsd?: number;
+  /** What the prompt took from the project's memory (ContextBroker.context), kept as context.json. */
+  context?: Record<string, string[]>;
   /** Tags for learnings recorded by this run (e.g. the story's areas). */
   tags?: string[];
   /** Called once the run is recorded, before the harness starts (to mark the story's active run). */
@@ -71,6 +74,7 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   };
   ledger.writeRun(record);
   writeFileSync(join(dir, "prompt.md"), spec.prompt);
+  if (spec.context) writeFileSync(join(dir, "context.json"), `${JSON.stringify(spec.context, null, 2)}\n`);
   ledger.appendEvent("run.started", {
     run: id,
     story: spec.story,
@@ -148,7 +152,9 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
     },
   });
   if (ar?.learnings.length) {
-    const added = ledger.addLearnings(ar.learnings, id, spec.tags ?? (spec.story ? [spec.story] : []));
+    const story = spec.story ? ledger.readStory(spec.story) : undefined;
+    const tags = spec.tags ?? learningTags({ story, kind: spec.kind, role: spec.agent.role });
+    const added = ledger.addLearnings(ar.learnings, id, tags);
     if (rt.project.memory.learnings_auto_accept && added.length)
       ledger.setLearningStatus(
         added.map((l) => l.id),

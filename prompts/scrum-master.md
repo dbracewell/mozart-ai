@@ -72,7 +72,13 @@ decide every pending learning in the result's `decisions` field:
 `{"id": "L-3", "decision": "accept" | "reject", "text": "optional rewording", "reason": "..."}`.
 Accept facts a future engineer needs (conventions, gotchas, where things live), reworded to be
 short and general; reject duplicates (accept the best one, with merged text), one-off details of
-a single story, and anything wrong or obvious.
+a single story, and anything wrong or obvious. A pending learning marked "like L-n" closely repeats
+an accepted one: reject it, or accept it with merged text if it adds something, and say so.
+
+You also get the accepted learnings for this sprint's areas, with how many prompts each was put in.
+Retire the ones that are now wrong, superseded or no longer about this code, with
+`{"id": "L-7", "decision": "retire", "reason": "..."}`. Keep the ones that are still true even if
+they were rarely used.
 
 ## Rules
 

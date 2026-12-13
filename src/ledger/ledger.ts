@@ -17,6 +17,8 @@ import {
 import { dirname, join } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
+import { similarLearning } from "../memory/learnings.ts";
+import { scrub } from "../util/redact.ts";
 import {
   EpicSchema,
   EventSchema,
@@ -349,10 +351,20 @@ export class Ledger {
     let n = Math.max(0, ...existing.map((l) => Number(l.id.slice(2))));
     const seen = new Set(existing.map((l) => l.text.trim().toLowerCase()));
     const added: Learning[] = [];
-    for (const text of texts) {
-      if (seen.has(text.trim().toLowerCase())) continue;
-      seen.add(text.trim().toLowerCase());
-      added.push({ id: `L-${++n}`, text, tags, source, status: "pending", created: now() });
+    for (const raw of texts) {
+      const text = scrub(raw.trim());
+      if (!text || seen.has(text.toLowerCase())) continue;
+      seen.add(text.toLowerCase());
+      const similar = similarLearning(text, existing);
+      added.push({
+        id: `L-${++n}`,
+        text,
+        tags,
+        source,
+        status: "pending",
+        created: now(),
+        ...(similar ? { similar_to: similar.id } : {}),
+      });
     }
     if (added.length) {
       const p = this.path(LAYOUT.learnings);

@@ -223,8 +223,10 @@ export const LearningSchema = z.object({
   text: z.string(),
   tags: z.array(z.string()).default([]),
   source: z.string(),
-  status: z.enum(["pending", "accepted", "rejected"]).default("pending"),
+  status: z.enum(["pending", "accepted", "rejected", "retired"]).default("pending"),
   created: z.string(),
+  /** An accepted learning this one closely repeats, found when it was proposed: the retro merges or rejects it. */
+  similar_to: z.string().optional(),
   /** Why the retro (or the human) accepted or rejected it. */
   reason: z.string().optional(),
 });

@@ -1,5 +1,6 @@
 // Git hosting providers (docs/06-git-providers.md): what the cloud merge flow needs from a forge CLI.
 // Local projects have no provider; their merge is the local fast-forward in src/git/merge.ts.
+import { redact } from "../../util/redact.ts";
 
 export type ProviderId = "local" | "github" | "gitlab" | "gitea";
 export type ForgeId = Exclude<ProviderId, "local">;
@@ -116,12 +117,4 @@ export class ForgeError extends Error {
   }
 }
 
-/** Removes token-shaped strings, so CLI output can go into logs and the ledger. */
-export function redact(text: string): string {
-  return text
-    .replace(
-      /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b/g,
-      "[REDACTED]",
-    )
-    .replace(/(token|password|authorization)(["':=\s]+)([^\s"',]{8,})/gi, "$1$2[REDACTED]");
-}
+export { redact };

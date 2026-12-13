@@ -20,6 +20,7 @@ export const GITIGNORE_ENTRIES = [
   ".mozart/runs/*/transcript.jsonl",
   ".mozart/runs/*/tmp/",
   ".mozart/lock",
+  ".mozart/cache/",
   ".mozart-result.json",
 ];
 

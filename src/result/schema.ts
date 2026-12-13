@@ -34,7 +34,7 @@ export const AgentResultSchema = z.object({
     .array(
       z.object({
         id: z.string(),
-        decision: z.enum(["accept", "reject"]),
+        decision: z.enum(["accept", "reject", "retire"]),
         /** A reworded or merged text, for accepted learnings. */
         text: z.string().optional(),
         reason: z.string().optional(),
