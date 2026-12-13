@@ -87,8 +87,12 @@ export interface GitProvider {
   getChangeRequest(n: number): Promise<ChangeRequest>;
   /** The failing checks' logs, capped at `max` characters. */
   failedCheckLog(cr: ChangeRequest, max: number): Promise<string>;
-  /** Comments from reviews that requested changes, and line comments. */
-  reviewComments(n: number): Promise<string[]>;
+  /**
+   * Comments from reviews that requested changes, and line comments, submitted after `since` (ISO
+   * time). A forge keeps "changes requested" as the decision after new pushes until the reviewer
+   * approves, so only reviews newer than the last push are new requests.
+   */
+  reviewComments(n: number, since?: string): Promise<string[]>;
   comment(n: number, bodyFile: string): Promise<void>;
   merge(n: number, method: MergeMethod): Promise<void>;
   createIssue?(o: IssueInput): Promise<{ number: number; url: string }>;

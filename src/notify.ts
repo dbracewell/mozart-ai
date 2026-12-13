@@ -57,7 +57,9 @@ export function notificationFor(
             ? `asks: ${((d.questions as string[] | undefined) ?? []).join(" / ")}`
             : reason === "escalated"
               ? `is escalated: ${String(d.detail ?? "").slice(0, 200)}`
-              : `needs you (${reason.replace(/_/g, " ")})`;
+              : reason === "pr_review"
+                ? `PR #${String(d.number)} waits for your review: ${String(d.url ?? "")}`
+                : `needs you (${reason.replace(/_/g, " ")})`;
       return { trigger: "needs_human", key: `needs:${ev.seq}`, title: title("A story"), text, story };
     }
     case "budget.exceeded":
@@ -70,6 +72,22 @@ export function notificationFor(
             ? `$${Number(d.spent).toFixed(2)} of $${String(d.limit)}: no new runs until you raise budget.per_sprint_usd`
             : `story budget used up ($${Number(d.spent).toFixed(2)} of $${String(d.limit)}): escalated`,
         story,
+      };
+    case "merge.ci_failed":
+      // Not the human's to fix (the engineer gets the log), but worth knowing.
+      return {
+        trigger: "needs_human",
+        key: `ci:${ev.seq}`,
+        title: title("CI failed"),
+        text: `CI failed on PR #${String(d.number)} (${((d.checks as string[] | undefined) ?? []).join(", ")}): the engineer is fixing it`,
+        story,
+      };
+    case "promote.opened":
+      return {
+        trigger: "sprint_done",
+        key: `promote:${String(d.sprint)}`,
+        title: `Promote ${String(d.sprint)}`,
+        text: `Merge PR #${String(d.number)} to put the sprint on the main branch: ${String(d.url)}`,
       };
     case "sprint.done":
       return {

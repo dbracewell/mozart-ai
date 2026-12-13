@@ -19,7 +19,9 @@ export type NeedsYouItem =
   | { kind: "escalated"; story: string; title: string; reason: string; text: string }
   | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
   | { kind: "budget"; spent: number; limit: number; text: string }
-  | { kind: "planning"; message: string; run?: string; next: boolean; text: string };
+  | { kind: "planning"; message: string; run?: string; next: boolean; text: string }
+  | { kind: "pr_review"; story: string; title: string; number: number; url: string; text: string }
+  | { kind: "promote"; sprint: string; number: number; url: string; text: string };
 
 export function storyItems(stories: Story[]): NeedsYouItem[] {
   const out: NeedsYouItem[] = [];
@@ -54,6 +56,15 @@ export function storyItems(stories: Story[]): NeedsYouItem[] {
         text: `${s.id} is escalated (${reason})  →  mozart retry ${s.id} | mozart cancel ${s.id}`,
       });
     }
+    if (s.status === "merging" && s.pr?.waiting === "review")
+      out.push({
+        kind: "pr_review",
+        story: s.id,
+        title: s.title,
+        number: s.pr.number,
+        url: s.pr.url,
+        text: `${s.id}'s PR #${s.pr.number} waits for your review: ${s.pr.url}`,
+      });
     if (s.status === "ready") {
       const on = s.depends_on.filter((d) => ["cancelled", "escalated"].includes(byId.get(d)?.status ?? ""));
       if (on.length)
@@ -72,6 +83,20 @@ export function storyItems(stories: Story[]): NeedsYouItem[] {
 /** Story items as CLI lines. */
 export function needsYou(stories: Story[]): string[] {
   return storyItems(stories).map((i) => i.text);
+}
+
+/** The promote PR of the last sprint, while it is open: the human merges it on the forge. */
+export function promoteItem(ledger: Ledger): NeedsYouItem | undefined {
+  const sprint = ledger.currentSprint();
+  const p = sprint?.status === "done" ? sprint.promote : undefined;
+  if (!sprint || !p || p.state !== "open") return undefined;
+  return {
+    kind: "promote",
+    sprint: sprint.id,
+    number: p.number,
+    url: p.url,
+    text: `Merge PR #${p.number} to promote ${sprint.id} to the main branch: ${p.url}`,
+  };
 }
 
 /** The pending gate, if the next step is the human's approval. */

@@ -2,7 +2,7 @@
 import type { ProjectConfig } from "../config/project.ts";
 import type { Ledger } from "../ledger/ledger.ts";
 import type { Story, StoryStatus } from "../ledger/schemas.ts";
-import { needsYou } from "../workflow/needs-you.ts";
+import { needsYou, promoteItem } from "../workflow/needs-you.ts";
 import { gateStatus } from "../workflow/gates.ts";
 import { fmtCost, fmtDuration, fmtTokens, type Metrics } from "./metrics.ts";
 
@@ -62,6 +62,8 @@ export interface StatusView {
   needsYou: string[];
   metrics: Metrics;
   followUpsOpen: number;
+  /** Open story PRs, with a forge provider. */
+  prs: { story: string; number: number; url: string; state: string }[];
 }
 
 export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metrics): StatusView {
@@ -72,6 +74,7 @@ export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metr
   const lock = ledger.readText("lock");
   const engineUp = !!lock;
   const needs = needsYou(stories);
+  const promote = promoteItem(ledger);
   const st = metrics;
   if (st.sprint && project.budget.per_sprint_usd && st.sprintCostUsd >= project.budget.per_sprint_usd)
     needs.push(
@@ -80,7 +83,15 @@ export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metr
   return {
     next: needs.length ? undefined : nextStep(ledger, project),
     running: engineUp ? running : [],
-    needsYou: needs,
+    needsYou: promote ? [...needs, promote.text] : needs,
+    prs: stories
+      .filter((s) => s.pr?.state === "open")
+      .map((s) => ({
+        story: s.id,
+        number: s.pr!.number,
+        url: s.pr!.url,
+        state: s.pr!.waiting === "review" ? "waits for your review" : `CI ${s.pr!.rollup}`,
+      })),
     metrics,
     followUpsOpen: ledger.followUps().filter((u) => u.status === "open").length,
   };
@@ -107,6 +118,10 @@ export function renderStatus(v: StatusView): string {
   if (v.running.length) {
     lines.push("\nRunning now:");
     for (const r of v.running) lines.push(`  ${r.story}  ${r.kind} by ${r.agent} (${r.run})`);
+  }
+  if (v.prs.length) {
+    lines.push("\nOpen PRs:");
+    for (const p of v.prs) lines.push(`  ${p.story}  #${p.number} ${p.state}  ${p.url}`);
   }
   if (v.needsYou.length) {
     lines.push("\nNeeds you:");

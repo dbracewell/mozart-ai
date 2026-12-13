@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ago, clock, duration, roleLabel, STATUS_LABEL, usd } from "../lib/format.ts";
 import type { FollowUp, RunRecord, Story } from "../lib/types.ts";
 import { command, config, getJson, useStore } from "../store.ts";
-import { Empty, html, Section, StatusPill, StoryLink } from "../ui.ts";
+import { Empty, html, PrPill, Section, StatusPill, StoryLink } from "../ui.ts";
 
 interface Detail {
   story: Story;
@@ -125,6 +125,31 @@ export function StoryView({ id }: { id: string }) {
         ${s.needs.length ? html`<p>Reviews: ${s.needs.map(roleLabel).join(", ")}</p>` : null}
         ${s.areas.length ? html`<p class="muted small">Areas: ${s.areas.join(", ")}</p>` : null}
       <//>
+      ${
+        card?.pr
+          ? html`<${Section} title="Pull request">
+              <div class="row">
+                <${PrPill} pr=${card.pr} />
+                <a class="btn ghost" href=${card.pr.url} target="_blank" rel="noopener"
+                  >Open PR #${card.pr.number}</a
+                >
+              </div>
+              ${
+                card.pr.checks.length
+                  ? html`<ul class="checks">
+                      ${card.pr.checks.map(
+                        (c) =>
+                          html`<li>
+                            ${c.url ? html`<a href=${c.url} target="_blank" rel="noopener">${c.name}</a>` : c.name}:
+                            ${c.state}
+                          </li>`,
+                      )}
+                    </ul>`
+                  : html`<p class="muted small">No checks reported.</p>`
+              }
+            <//>`
+          : null
+      }
       <${Section} title="History">
         <ol class="timeline">
           ${[...s.history].reverse().map(

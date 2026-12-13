@@ -4,7 +4,7 @@ import { boardColumns } from "../lib/board.ts";
 import { ago, usd } from "../lib/format.ts";
 import type { StoryCard } from "../lib/types.ts";
 import { useStore } from "../store.ts";
-import { html, StatusPill } from "../ui.ts";
+import { html, PrPill, StatusPill } from "../ui.ts";
 
 function Card({ s, critical }: { s: StoryCard; critical: boolean }) {
   return html`<a class=${`story-card ${s.awaiting_human ? "attn" : ""}`} href=${`#/story/${s.id}`}>
@@ -15,6 +15,7 @@ function Card({ s, critical }: { s: StoryCard; critical: boolean }) {
     <div class="sc-meta">
       <${StatusPill} status=${s.status} />
       ${critical ? html`<span class="tag crit" title="on the critical path">critical</span>` : null}
+      ${s.pr ? html`<${PrPill} pr=${s.pr} />` : null}
     </div>
     <div class="sc-foot">
       <span>${s.active ? html`<b>${s.active.agent}</b> · ${s.active.kind}` : (s.assignee ?? "")}</span>

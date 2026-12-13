@@ -1,0 +1,267 @@
+// The cloud merge flow (Phase 3) against the fake forge: PRs into the remote integration branch,
+// CI, the human review gate, crash recovery, and the promote PR.
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
+import { notificationFor } from "../../src/notify.ts";
+import { computeMetrics } from "../../src/report/metrics.ts";
+import { renderStatus, statusView } from "../../src/report/views.ts";
+import { Serve } from "../../src/server/serve.ts";
+import { buildState } from "../../src/server/state.ts";
+import { Engine } from "../../src/workflow/engine.ts";
+import { promoteItem } from "../../src/workflow/needs-you.ts";
+import { sprintProject, type FakeProject } from "../helpers/project.ts";
+import { RESULT_DONE } from "../helpers/tmp.ts";
+
+const OPTS = { files: { "README.md": "toy\n", "check.sh": "test ! -e FAIL\n" }, testCommand: "sh check.sh" };
+
+const eng = (id: string, extra: Partial<FakeTurn> = {}): FakeTurn => ({
+  when: `# Story ${id}:`,
+  steps: [{ write: `src/${id}.txt`, content: `${id}\n` }, { commit: `${id}: implement` }],
+  final: RESULT_DONE({ summary: `built ${id}` }),
+  ...extra,
+});
+
+function engine(p: FakeProject) {
+  const log: string[] = [];
+  const e = new Engine(p.rt, p.team, { log: (l) => log.push(l) });
+  return { e, log };
+}
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+
+async function until<T>(f: () => T | undefined | false, ms = 15_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+describe("cloud merge (fake GitHub)", () => {
+  it("merges stories through PRs into the remote integration branch, then opens the promote PR", async () => {
+    const p = await sprintProject(
+      { turns: [eng("S-001"), eng("S-002")] },
+      [{ id: "S-001" }, { id: "S-002", depends_on: ["S-001"] }],
+      { ...OPTS, forge: { checks: [{ outcomes: ["success"], pendingPolls: 1 }] } },
+    );
+    const { e } = engine(p);
+    expect((await e.run()).status).toBe("done");
+    const forge = p.forge!;
+    const prs = forge.state().prs;
+    expect(prs.map((x) => [x.number, x.head, x.base, x.state])).toEqual([
+      [1, "mozart/S-001-story-s-001", "mozart/integration", "MERGED"],
+      [2, "mozart/S-002-story-s-002", "mozart/integration", "MERGED"],
+      [3, "mozart/integration", "main", "OPEN"],
+    ]);
+    // squash merges on the remote, and the local integration branch follows it
+    expect(forge.git("log", "--format=%s", "-2", "mozart/integration").split("\n")).toEqual([
+      "S-002: Story S-002 (#2)",
+      "S-001: Story S-001 (#1)",
+    ]);
+    expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(forge.git("rev-parse", "mozart/integration"));
+    // the story's PR is recorded; its remote branch is deleted after the merge
+    const s1 = p.ledger.readStory("S-001");
+    expect(s1.pr).toMatchObject({ number: 1, state: "merged", rollup: "success" });
+    expect(s1.merged_sha).toBeTruthy();
+    expect(forge.git("branch", "--list", "mozart/S-*")).toBe("");
+    // the PR body comes from the ledger
+    expect(prs[0]!.title).toBe("S-001: Story S-001");
+    expect(prs[0]!.body).toContain("### Acceptance criteria\n- works");
+    expect(prs[0]!.body).toContain("`sh check.sh` passed locally after rebasing onto `mozart/integration`.");
+    // promote PR at sprint end
+    expect(prs[2]!.body).toContain("- S-001 Story S-001 (#1)");
+    expect(p.ledger.currentSprint()!.promote).toMatchObject({ number: 3, state: "open" });
+    const types = p.ledger.events().map((x) => x.type);
+    expect(types.filter((t) => t === "pr.opened")).toHaveLength(2);
+    expect(types).toContain("promote.opened");
+  });
+
+  it("sends a CI failure back to the engineer with the log, and re-pushes to the same PR", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "CI failed on PR #1",
+            steps: [{ write: "src/ci-fix.txt", content: "fixed\n" }, { commit: "S-001: fix CI" }],
+            final: RESULT_DONE({ summary: "fixed CI" }),
+          },
+          eng("S-001"),
+        ],
+      },
+      [{ id: "S-001" }],
+      {
+        ...OPTS,
+        forge: { checks: [{ outcomes: ["failure", "success"], log: "FAIL test/only-in-ci.test.js" }] },
+      },
+    );
+    const { e } = engine(p);
+    expect((await e.run()).status).toBe("done");
+    const s = p.ledger.readStory("S-001");
+    expect(s.pr).toMatchObject({ number: 1, state: "merged", ci_failures: 1 });
+    expect(p.forge!.state().prs).toHaveLength(2); // the story's PR and the promote PR
+    const impl = p.ledger.runs().filter((r) => r.kind === "implement");
+    expect(impl).toHaveLength(2);
+    expect(readFileSync(join(p.ledger.runDir(impl[1]!.id), "prompt.md"), "utf8")).toContain(
+      "FAIL test/only-in-ci.test.js",
+    );
+    expect(p.forge!.git("show", "mozart/integration:src/ci-fix.txt")).toBe("fixed");
+    expect(p.ledger.events().some((x) => x.type === "merge.ci_failed")).toBe(true);
+  });
+
+  it("waits for a human approval on the forge when required", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { requireReview: true },
+      project: { git: { require_human_pr_review: true, promote_pr: false } },
+    });
+    const { e } = engine(p);
+    const done = e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "review");
+    const ask = p.ledger
+      .events()
+      .find((x) => x.type === "story.needs_human" && x.data?.reason === "pr_review");
+    expect(ask?.data).toMatchObject({ number: 1 });
+    // the dashboard and `mozart status` show it
+    const st = buildState(p.ledger, p.project, p.team, { mode: "serve", engine: "running" });
+    expect(st.needsYou).toContainEqual(
+      expect.objectContaining({ kind: "pr_review", story: "S-001", number: 1 }),
+    );
+    expect(st.stories.find((x) => x.id === "S-001")!.pr).toMatchObject({ number: 1, waiting: "review" });
+    const status = renderStatus(statusView(p.ledger, p.project, computeMetrics(p.ledger)));
+    expect(status).toMatch(/Open PRs:\n {2}S-001 {2}#1 waits for your review/);
+    expect(notificationFor(ask!, p.ledger, p.project)?.text).toMatch(/PR #1 waits for your review/);
+    p.forge!.run("pr", "review", "1", "--approve");
+    e.checkPrs();
+    expect((await done).status).toBe("done");
+    expect(p.ledger.readStory("S-001").pr).toMatchObject({ state: "merged", review: "approved" });
+    expect(p.ledger.events().filter((x) => x.data?.reason === "pr_review")).toHaveLength(1);
+  });
+
+  it("shows the promote PR until the human merges it", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], { ...OPTS, forge: {} });
+    expect((await engine(p).e.run()).status).toBe("done");
+    expect(promoteItem(p.ledger)).toMatchObject({ kind: "promote", number: 2 });
+    // planning the next sprint is still offered beside it
+    const st = buildState(p.ledger, p.project, p.team, { mode: "serve", engine: "idle" });
+    expect(st.next).toBeTruthy();
+    p.forge!.run("pr", "merge", "2", "--merge");
+    const serve = new Serve(p.rt, p.team, { port: 0, engine: false });
+    await serve.start();
+    try {
+      expect(await serve.commands["check-promote"]!({})).toMatch(/PR #2 is merged/);
+    } finally {
+      await serve.close();
+    }
+    expect(p.ledger.currentSprint()!.promote!.state).toBe("merged");
+    expect(promoteItem(p.ledger)).toBeUndefined();
+  });
+
+  it("sends a human's requested changes to the engineer", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "requested changes on PR #1",
+            steps: [{ write: "src/renamed.txt", content: "r\n" }, { commit: "S-001: rename" }],
+            final: RESULT_DONE({ summary: "renamed" }),
+          },
+          eng("S-001"),
+        ],
+      },
+      [{ id: "S-001" }],
+      {
+        ...OPTS,
+        forge: { requireReview: true },
+        project: { git: { require_human_pr_review: true, promote_pr: false } },
+      },
+    );
+    const { e } = engine(p);
+    const done = e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "review");
+    p.forge!.run("pr", "review", "1", "--request-changes", "-b", "Rename the helper");
+    e.checkPrs();
+    await until(
+      () =>
+        p.ledger.runs().filter((r) => r.kind === "implement").length === 2 &&
+        p.ledger.readStory("S-001").pr?.waiting === "review",
+    );
+    const impl = p.ledger.runs().filter((r) => r.kind === "implement");
+    expect(readFileSync(join(p.ledger.runDir(impl[1]!.id), "prompt.md"), "utf8")).toContain(
+      "Rename the helper",
+    );
+    p.forge!.run("pr", "review", "1", "--approve");
+    e.checkPrs();
+    expect((await done).status).toBe("done");
+    expect(p.forge!.git("show", "mozart/integration:src/renamed.txt")).toBe("r");
+  });
+
+  it("resumes waiting on the same PR after a stop, without pushing again", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"], pendingPolls: 100_000 }] },
+      project: { git: { promote_pr: false } },
+    });
+    const first = engine(p);
+    const run1 = first.e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "ci");
+    first.e.stop();
+    expect((await run1).status).toBe("stopped");
+    const s = p.ledger.readStory("S-001");
+    expect(s.status).toBe("verified");
+    expect(s.pr).toMatchObject({ number: 1, state: "open" });
+    const pushedSha = p.forge!.git("rev-parse", s.branch!);
+    // CI finishes while Mozart is down
+    p.forge!.update((st) => {
+      for (const r of Object.values(st.prs[0]!.runs)) r.pollsLeft = 0;
+    });
+    const second = engine(p);
+    expect((await second.e.run()).status).toBe("done");
+    expect(second.log.join("\n")).toContain("S-001: waiting on PR #1 again");
+    expect(p.ledger.events().filter((x) => x.type === "pr.opened")).toHaveLength(1);
+    expect(p.ledger.events().some((x) => x.type === "pr.updated")).toBe(false);
+    expect(p.forge!.state().prs[0]!.state).toBe("MERGED");
+    expect(Object.keys(p.forge!.state().prs[0]!.runs)).toEqual([pushedSha]);
+  });
+
+  it("escalates when CI does not finish in time", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"], pendingPolls: 100_000 }] },
+      project: { git: { ci_timeout_minutes: 0.005, promote_pr: false } },
+    });
+    const { e } = engine(p);
+    expect((await e.run()).status).toBe("needs_you");
+    const s = p.ledger.readStory("S-001");
+    expect(s.status).toBe("escalated");
+    expect(s.history.at(-1)!.reason).toMatch(/CI on PR #1 did not finish within 0.005 minutes/);
+  });
+
+  it("finishes a PR that a human merged on the forge", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"], pendingPolls: 100_000 }] },
+      project: { git: { promote_pr: false } },
+    });
+    const { e } = engine(p);
+    const done = e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "ci");
+    p.forge!.update((st) => {
+      for (const r of Object.values(st.prs[0]!.runs)) r.pollsLeft = 0;
+    });
+    p.forge!.run("pr", "merge", "1", "--merge");
+    e.checkPrs();
+    expect((await done).status).toBe("done");
+    expect(p.ledger.readStory("S-001").history.find((h) => h.to === "merged")!.reason).toMatch(
+      /merged on the forge/,
+    );
+    expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(
+      p.forge!.git("rev-parse", "mozart/integration"),
+    );
+  });
+});

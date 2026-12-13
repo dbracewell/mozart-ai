@@ -30,6 +30,8 @@ export type NeedsYouItem =
     }
   | { kind: "escalated"; story: string; title: string; reason: string; text: string }
   | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
+  | { kind: "pr_review"; story: string; title: string; number: number; url: string; text: string }
+  | { kind: "promote"; sprint: string; number: number; url: string; text: string }
   | { kind: "budget"; spent: number; limit: number; text: string }
   | { kind: "planning"; message: string; run?: string; next: boolean; text: string };
 
@@ -50,6 +52,17 @@ export interface StoryCard {
   since?: string;
   costUsd: number;
   runs: number;
+  pr?: StoryPr;
+}
+
+export interface StoryPr {
+  number: number;
+  url: string;
+  state: "open" | "closed" | "merged";
+  rollup: "none" | "pending" | "success" | "failure";
+  review: "approved" | "changes_requested" | "required" | "none";
+  waiting?: "ci" | "review";
+  checks: { name: string; state: "pending" | "success" | "failure" | "skipped"; url?: string }[];
 }
 
 export interface AgentCard {

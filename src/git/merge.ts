@@ -60,7 +60,7 @@ async function checkedOutBranch(repo: string): Promise<string | undefined> {
 }
 
 /** Fast-forwards `target` to `source`, whether or not `target` is checked out in `repo`. */
-async function fastForward(repo: string, target: string, source: string): Promise<void> {
+export async function fastForward(repo: string, target: string, source: string): Promise<void> {
   if ((await checkedOutBranch(repo)) === target) await git(repo, ["merge", "--ff-only", "-q", source]);
   else await git(repo, ["fetch", "-q", ".", `${source}:${target}`]); // refuses non-fast-forward updates
 }
@@ -70,6 +70,17 @@ async function fastForward(repo: string, target: string, source: string): Promis
  * conflict-resolution merge), run tests, fast-forward integration. Leaves the worktree clean on failure.
  */
 export async function mergeStory(repo: string, wt: StoryWorktree, opts: MergeOptions): Promise<MergeOutcome> {
+  const r = await rebaseAndTest(wt, opts);
+  if (r.status !== "ok") return r;
+  await fastForward(repo, opts.integration, wt.branch);
+  return { status: "merged", sha: await currentSha(repo, opts.integration) };
+}
+
+/** The first half of a merge: the story rebased onto integration, with the tests passing there. */
+export async function rebaseAndTest(
+  wt: StoryWorktree,
+  opts: MergeOptions,
+): Promise<{ status: "ok"; sha: string } | Exclude<MergeOutcome, { status: "merged" }>> {
   const contains = await gitTry(wt.path, ["merge-base", "--is-ancestor", opts.integration, "HEAD"]);
   if (!contains.ok) {
     const rebase = await gitTry(wt.path, ["rebase", "-q", opts.integration]);
@@ -84,8 +95,7 @@ export async function mergeStory(repo: string, wt: StoryWorktree, opts: MergeOpt
     if (t.code !== 0)
       return { status: "tests_failed", output: t.timedOut ? `timed out\n${t.output}` : t.output };
   }
-  await fastForward(repo, opts.integration, wt.branch);
-  return { status: "merged", sha: await currentSha(repo, opts.integration) };
+  return { status: "ok", sha: await currentSha(wt.path) };
 }
 
 export interface ConflictTask {

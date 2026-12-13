@@ -40,9 +40,9 @@ export interface FakePr {
   body: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   draft: boolean;
-  reviews: { state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED"; body: string }[];
+  reviews: { state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED"; body: string; submittedAt?: string }[];
   comments: string[];
-  lineComments: { path: string; line: number; body: string }[];
+  lineComments: { path: string; line: number; body: string; created_at?: string }[];
   runs: Record<string, FakeRun>;
 }
 
@@ -332,6 +332,7 @@ function gh(s: FakeForgeState, argv: string[]): string {
           ? "CHANGES_REQUESTED"
           : "COMMENTED",
       body,
+      submittedAt: new Date().toISOString(),
     });
     return "";
   }

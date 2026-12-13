@@ -1,0 +1,329 @@
+// The merge through a forge (docs/04 "Phase 5 - Merge", docs/06 "Cloud mode workflow"): rebase and
+// test locally, push, open or update the story's PR into the integration branch, wait for CI (and a
+// human approval if configured), merge it through the CLI, and fast-forward the local integration
+// branch to the remote's. The engine turns the outcome into story transitions.
+//
+// Re-entrant: a story that comes back to `verified` with an open PR whose head is the local branch
+// (an engine stop, a crash) resumes waiting on that PR instead of pushing again.
+import { existsSync, readdirSync } from "node:fs";
+import type { ProjectConfig } from "../config/project.ts";
+import { git, gitTry } from "../git/git.ts";
+import { fastForward, rebaseAndTest } from "../git/merge.ts";
+import { promoteBody, promoteTitle, storyPrBody, storyPrTitle } from "../git/pr-body.ts";
+import { withBodyFile } from "../git/providers/exec.ts";
+import { deleteRemoteBranch, fetchBranch, pushBranch, remoteSha } from "../git/providers/index.ts";
+import type { ChangeRequest, GitProvider } from "../git/providers/types.ts";
+import type { StoryWorktree } from "../git/worktree.ts";
+import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
+import type { Sprint, Story } from "../ledger/schemas.ts";
+import type { Mutex } from "./mutex.ts";
+
+export type CloudOutcome =
+  | { status: "merged"; sha: string; by: "mozart" | "human" }
+  | { status: "conflict"; files: string[] }
+  | { status: "tests_failed"; output: string }
+  | { status: "ci_failed"; checks: string[]; log: string }
+  | { status: "changes_requested"; comments: string[] }
+  | { status: "escalate"; reason: string }
+  | { status: "interrupted" };
+
+export interface CloudContext {
+  ledger: Ledger;
+  project: ProjectConfig;
+  provider: GitProvider;
+  gitLock: Mutex;
+  log: (line: string) => void;
+  save: (s: Story) => void;
+  stopping: () => boolean;
+  /** Waits `ms`, or less if the engine is stopping or someone asks to check now. */
+  sleep: (ms: number) => Promise<void>;
+}
+
+const MAX_ROUNDS = 3;
+const LOG_CAP = 6000;
+
+const isAncestor = async (repo: string, a: string, b: string) =>
+  (await gitTry(repo, ["merge-base", "--is-ancestor", a, b])).ok;
+
+/**
+ * Brings the local integration branch level with the remote's: fast-forwards it if the remote is
+ * ahead, pushes it if the local branch is ahead (merges made before the switch to a forge).
+ */
+export async function syncIntegration(repo: string, project: ProjectConfig): Promise<string> {
+  const { remote, integration_branch: integ } = project.git;
+  const local = (await git(repo, ["rev-parse", `refs/heads/${integ}`])).trim();
+  const theirs = await remoteSha(repo, remote, integ);
+  if (!theirs) {
+    await pushBranch(repo, remote, integ);
+    return local;
+  }
+  const fetched = await fetchBranch(repo, remote, integ);
+  if (fetched === local) return local;
+  if (await isAncestor(repo, local, fetched)) {
+    await fastForward(repo, integ, `refs/remotes/${remote}/${integ}`);
+    return fetched;
+  }
+  if (await isAncestor(repo, fetched, local)) {
+    await pushBranch(repo, remote, integ);
+    return local;
+  }
+  throw new Error(`${integ} has diverged between this repository and ${remote}; reconcile it by hand`);
+}
+
+function record(
+  ctx: CloudContext,
+  s: Story,
+  cr: ChangeRequest,
+  extra: Partial<NonNullable<Story["pr"]>> = {},
+): void {
+  s.pr = {
+    ci_failures: s.pr?.ci_failures ?? 0,
+    pushed_at: s.pr?.pushed_at,
+    head_sha: s.pr?.head_sha,
+    waiting: s.pr?.waiting,
+    ...extra,
+    number: cr.number,
+    url: cr.url,
+    state: cr.state,
+    rollup: cr.rollup,
+    checks: cr.checks,
+    review: cr.review,
+  };
+  ctx.save(s);
+}
+
+export async function cloudMerge(ctx: CloudContext, s: Story, wt: StoryWorktree): Promise<CloudOutcome> {
+  const { ledger, project, provider } = ctx;
+  const g = project.git;
+  const repo = ledger.repo;
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    if (ctx.stopping()) return { status: "interrupted" };
+    // 1. Rebase, test and push (only git work holds the lock).
+    const prep = await ctx.gitLock.run(async () => {
+      await syncIntegration(repo, project);
+      const head = (await git(repo, ["rev-parse", `refs/heads/${wt.branch}`])).trim();
+      const pushed = await remoteSha(repo, g.remote, wt.branch);
+      if (s.pr?.state === "open" && pushed === head && (await isAncestor(repo, g.integration_branch, head)))
+        return { status: "ok" as const, sha: head, resumed: true };
+      const r = await rebaseAndTest(wt, {
+        integration: g.integration_branch,
+        testCommand: project.commands.test || undefined,
+        testTimeoutSec: project.workflow.test_timeout_minutes * 60,
+      });
+      if (r.status !== "ok") return r;
+      await pushBranch(repo, g.remote, wt.branch, pushed ?? "");
+      return { ...r, resumed: false };
+    });
+    if (prep.status !== "ok") return prep;
+
+    // 2. The PR: reuse the story's, else one left by a crash, else open one.
+    let cr = s.pr
+      ? await provider.getChangeRequest(s.pr.number)
+      : await provider.findChangeRequest(wt.branch, g.integration_branch);
+    if (cr?.state === "merged") return finish(ctx, s, cr, "human");
+    const body = storyPrBody({
+      story: s,
+      runs: ledger.runs(),
+      sprint: ledger.currentSprint()?.id,
+      integration: g.integration_branch,
+      testCommand: project.commands.test || undefined,
+      requireReview: g.require_human_pr_review,
+    });
+    if (!cr || cr.state === "closed") {
+      cr = await withBodyFile(body, (bodyFile) =>
+        provider.openChangeRequest({
+          head: wt.branch,
+          base: g.integration_branch,
+          title: storyPrTitle(s),
+          bodyFile,
+          draft: g.draft_prs,
+        }),
+      );
+      ledger.appendEvent("pr.opened", { story: s.id, data: { number: cr.number, url: cr.url } });
+      ctx.log(`${s.id}: opened PR #${cr.number} ${cr.url}`);
+    } else if (!prep.resumed) {
+      const n = cr.number;
+      await withBodyFile(body, (bodyFile) => provider.updateChangeRequest(n, { bodyFile }));
+      ledger.appendEvent("pr.updated", { story: s.id, data: { number: n, sha: prep.sha } });
+      ctx.log(`${s.id}: pushed ${prep.sha.slice(0, 10)} to PR #${n}`);
+    } else ctx.log(`${s.id}: waiting on PR #${cr.number} again`);
+    record(ctx, s, cr, prep.resumed ? {} : { head_sha: prep.sha, pushed_at: new Date().toISOString() });
+
+    // 3. Wait for CI and, if configured, a human approval.
+    const w = await waitForPr(ctx, s, cr.number, prep.sha);
+    if (w.status === "remote_conflict") {
+      ctx.log(`${s.id}: PR #${cr.number} no longer merges cleanly: rebasing again`);
+      continue;
+    }
+    if (w.status !== "mergeable") return w;
+
+    // 4. Merge through the forge.
+    try {
+      await provider.merge(cr.number, g.merge_method);
+    } catch (e) {
+      const again = await provider.getChangeRequest(cr.number);
+      if (again.state === "merged") return finish(ctx, s, again, "mozart");
+      if (again.mergeable === "no") continue;
+      return {
+        status: "escalate",
+        reason: `the forge refused to merge PR #${cr.number}: ${(e as Error).message}`,
+      };
+    }
+    return finish(ctx, s, await provider.getChangeRequest(cr.number), "mozart");
+  }
+  return {
+    status: "escalate",
+    reason: `${g.integration_branch} kept moving on the remote; the PR could not be merged`,
+  };
+}
+
+async function finish(
+  ctx: CloudContext,
+  s: Story,
+  cr: ChangeRequest,
+  by: "mozart" | "human",
+): Promise<CloudOutcome> {
+  const g = ctx.project.git;
+  record(ctx, s, cr, { waiting: undefined });
+  const sha = await ctx.gitLock.run(() => syncIntegration(ctx.ledger.repo, ctx.project));
+  if (g.delete_merged_branches) await deleteRemoteBranch(ctx.ledger.repo, g.remote, cr.head);
+  ctx.ledger.appendEvent("pr.merged", { story: s.id, data: { number: cr.number, url: cr.url, sha, by } });
+  return { status: "merged", sha, by };
+}
+
+type WaitOutcome =
+  | Exclude<CloudOutcome, { status: "merged" | "conflict" | "tests_failed" }>
+  | { status: "mergeable" }
+  | { status: "remote_conflict" };
+
+async function waitForPr(
+  ctx: CloudContext,
+  s: Story,
+  n: number,
+  sha: string,
+): Promise<WaitOutcome | CloudOutcome> {
+  const g = ctx.project.git;
+  const started = Date.parse(s.pr?.pushed_at ?? "") || Date.now();
+  let delay = g.poll_seconds * 1000;
+  let announced = false;
+  for (;;) {
+    if (ctx.stopping()) return { status: "interrupted" };
+    const cr = await ctx.provider.getChangeRequest(n);
+    const elapsed = Date.now() - started;
+    if (cr.state === "merged") return finish(ctx, s, cr, "human");
+    if (cr.state === "closed") {
+      record(ctx, s, cr, { waiting: undefined });
+      return { status: "escalate", reason: `PR #${n} was closed on the forge` };
+    }
+    if (cr.headSha && cr.headSha !== sha) {
+      record(ctx, s, cr, { waiting: undefined });
+      return { status: "escalate", reason: `PR #${n}'s branch changed on the forge (someone pushed to it)` };
+    }
+    if (cr.rollup === "failure") {
+      const failures = (s.pr?.ci_failures ?? 0) + 1;
+      record(ctx, s, cr, { waiting: undefined, ci_failures: failures });
+      const log = await ctx.provider.failedCheckLog(cr, LOG_CAP);
+      return {
+        status: "ci_failed",
+        checks: cr.checks.filter((c) => c.state === "failure").map((c) => c.name),
+        log,
+      };
+    }
+    const ciDone =
+      cr.rollup === "success" ||
+      (cr.rollup === "none" && !g.require_ci && elapsed >= g.ci_grace_seconds * 1000);
+    if (!ciDone && elapsed > g.ci_timeout_minutes * 60_000) {
+      record(ctx, s, cr, { waiting: undefined });
+      return {
+        status: "escalate",
+        reason: `CI on PR #${n} did not finish within ${g.ci_timeout_minutes} minutes`,
+      };
+    }
+    if (ciDone) {
+      if (cr.mergeable === "no") {
+        record(ctx, s, cr, { waiting: undefined });
+        return { status: "remote_conflict" };
+      }
+      if (g.require_human_pr_review && cr.review === "changes_requested") {
+        const comments = await ctx.provider.reviewComments(n, s.pr?.pushed_at);
+        if (comments.length) {
+          record(ctx, s, cr, { waiting: undefined });
+          return { status: "changes_requested", comments };
+        }
+        // an older request, from before Mozart's last push: waiting for the reviewer to look again
+      }
+      if (g.require_human_pr_review && cr.review !== "approved") {
+        const already = s.pr?.waiting === "review";
+        record(ctx, s, cr, { waiting: "review" });
+        if (!announced && !already) {
+          announced = true;
+          ctx.ledger.appendEvent("story.needs_human", {
+            story: s.id,
+            data: { reason: "pr_review", number: n, url: cr.url },
+          });
+          ctx.log(`${s.id}: PR #${n} waits for your review: ${cr.url}`);
+        }
+      } else if (cr.mergeable === "yes" || cr.mergeable === "unknown") {
+        record(ctx, s, cr, { waiting: undefined });
+        if (cr.mergeable === "yes") return { status: "mergeable" };
+      }
+    } else record(ctx, s, cr, { waiting: "ci" });
+    await ctx.sleep(delay);
+    delay = Math.min(delay * 2, 60_000);
+  }
+}
+
+/**
+ * At sprint end: the integration → main PR, for the human to merge. Reuses an open one. Returns
+ * undefined when integration has nothing main lacks.
+ */
+export async function openPromotePr(
+  ctx: Pick<CloudContext, "ledger" | "project" | "provider" | "gitLock">,
+  sprint: Sprint,
+  costUsd?: number,
+): Promise<NonNullable<Sprint["promote"]> | undefined> {
+  const { ledger, project, provider } = ctx;
+  const g = project.git;
+  const repo = ledger.repo;
+  await ctx.gitLock.run(() => syncIntegration(repo, project));
+  const main = await remoteSha(repo, g.remote, g.main_branch);
+  if (main) {
+    await fetchBranch(repo, g.remote, g.main_branch);
+    if (
+      await isAncestor(
+        repo,
+        `refs/heads/${g.integration_branch}`,
+        `refs/remotes/${g.remote}/${g.main_branch}`,
+      )
+    )
+      return undefined;
+  }
+  const existing = await provider.findChangeRequest(g.integration_branch, g.main_branch);
+  const dir = ledger.path(LAYOUT.reports);
+  const reports = existsSync(dir) ? readdirSync(dir).map((f) => `.mozart/${LAYOUT.reports}/${f}`) : [];
+  const body = promoteBody({
+    sprint,
+    stories: ledger.stories(),
+    integration: g.integration_branch,
+    main: g.main_branch,
+    costUsd,
+    report: reports.find((r) => r.includes(sprint.id)),
+  });
+  let cr: ChangeRequest;
+  if (existing?.state === "open") {
+    cr = existing;
+    await withBodyFile(body, (bodyFile) =>
+      provider.updateChangeRequest(cr.number, { title: promoteTitle(sprint), bodyFile }),
+    );
+  } else
+    cr = await withBodyFile(body, (bodyFile) =>
+      provider.openChangeRequest({
+        head: g.integration_branch,
+        base: g.main_branch,
+        title: promoteTitle(sprint),
+        bodyFile,
+      }),
+    );
+  ledger.appendEvent("promote.opened", { data: { sprint: sprint.id, number: cr.number, url: cr.url } });
+  return { number: cr.number, url: cr.url, state: cr.state };
+}

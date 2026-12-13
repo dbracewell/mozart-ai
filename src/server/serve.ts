@@ -13,6 +13,7 @@ import { facts, writeReport } from "../report/report.ts";
 import { runRole, succeeded } from "../workflow/runner.ts";
 import type { Team } from "../config/team.ts";
 import { LedgerError, type Ledger } from "../ledger/ledger.ts";
+import { createProvider } from "../git/providers/index.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, GateError, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, HumanCommandError, retryStory } from "../workflow/human.ts";
@@ -180,7 +181,8 @@ export class Serve {
       let message: string;
       try {
         const res = await engine.run();
-        message = res.message;
+        // "Not ready" messages name CLI commands; the dashboard's next step says the same in its words.
+        message = res.status === "not_ready" ? "" : res.message;
       } catch (e) {
         message = `The engine stopped on an error: ${(e as Error).message}`;
         this.log(message);
@@ -276,6 +278,24 @@ export class Serve {
       const msg = await cancelStory(this.ledger, this.rt.project, id);
       this.changed([id]);
       return msg;
+    },
+    "check-prs": () => {
+      if (!this.engine) throw new CommandError("the sprint is not running", 409);
+      this.engine.checkPrs();
+      return "Checking the PRs now.";
+    },
+    "check-promote": async () => {
+      const sprint = this.ledger.currentSprint();
+      const provider = createProvider(this.ledger.repo, this.rt.project);
+      if (!sprint?.promote || !provider) throw new CommandError("there is no promote PR to check", 409);
+      const cr = await provider.getChangeRequest(sprint.promote.number);
+      sprint.promote = { ...sprint.promote, state: cr.state };
+      this.ledger.writeSprint(sprint);
+      this.ledger.appendEvent("promote.checked", { data: { sprint: sprint.id, state: cr.state } });
+      this.changed();
+      return cr.state === "merged"
+        ? `PR #${cr.number} is merged: ${sprint.id} is on ${this.rt.project.git.main_branch}.`
+        : `PR #${cr.number} is still ${cr.state}.`;
     },
     pause: () => {
       this.paused = true;

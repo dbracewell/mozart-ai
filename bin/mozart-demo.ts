@@ -3,9 +3,13 @@
 // slowly enough to watch. One story asks for a permission, one fails until it is escalated, and
 // reviews leave follow-ups.
 //
-//   node bin/mozart-demo.ts <dir>      then   node src/cli/mozart.ts serve --cwd <dir> --open
+//   node bin/mozart-demo.ts <dir> [--forge]   then   node src/cli/mozart.ts serve --cwd <dir> --open
+//
+// --forge merges through a fake GitHub (bin/mozart-fake-forge.ts): a bare repository and the forge's
+// state in <dir>.forge/, PRs whose checks pass after two polls, and a promote PR at the end.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { parseDocument, stringify } from "yaml";
 import { loadContext } from "../src/cli/runtime.ts";
@@ -16,9 +20,12 @@ import { approve } from "../src/workflow/gates.ts";
 import { recheckBacklog } from "../src/workflow/planning.ts";
 import type { FakeScenario, FakeStep, FakeTurn } from "./mozart-fake-harness.ts";
 
-const dir = resolve(process.argv[2] ?? "");
-if (!process.argv[2]) {
-  console.error("usage: node bin/mozart-demo.ts <new directory>");
+const args = process.argv.slice(2);
+const withForge = args.includes("--forge");
+const target = args.find((a) => !a.startsWith("--"));
+const dir = resolve(target ?? "");
+if (!target) {
+  console.error("usage: node bin/mozart-demo.ts <new directory> [--forge]");
   process.exit(2);
 }
 if (existsSync(dir) && readdirSync(dir).length) {
@@ -54,6 +61,37 @@ writeFileSync(
   doc.setIn(["workflow", "retro"], false);
   doc.setIn(["workflow", "max_retries"], 1);
   doc.setIn(["notifications", "desktop"], false);
+  if (withForge) {
+    const forge = `${dir}.forge`;
+    mkdirSync(forge, { recursive: true });
+    const bare = join(forge, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    g("remote", "add", "origin", bare);
+    g("push", "-q", "origin", "main", "mozart/integration");
+    const state = join(forge, "state.json");
+    writeFileSync(
+      state,
+      JSON.stringify({
+        remote: bare,
+        repo: "demo/todo",
+        defaultBranch: "main",
+        prs: [],
+        issues: [],
+        checks: [{ outcomes: ["success"], pendingPolls: 2 }],
+      }),
+    );
+    const bin = fileURLToPath(new URL("./mozart-fake-forge.ts", import.meta.url));
+    const cli = join(forge, "gh");
+    writeFileSync(
+      cli,
+      `#!/bin/sh\nMOZART_FAKE_FORGE_STATE='${state}' exec '${process.execPath}' --no-warnings '${bin}' gh "$@"\n`,
+    );
+    chmodSync(cli, 0o755);
+    doc.setIn(["git", "provider"], "github");
+    doc.setIn(["git", "cli"], cli);
+    doc.setIn(["git", "poll_seconds"], 2);
+    doc.setIn(["git", "ci_grace_seconds"], 5);
+  }
   writeFileSync(p, doc.toString());
 }
 

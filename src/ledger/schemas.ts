@@ -56,6 +56,31 @@ export const AttemptSchema = z.object({
   reason: z.string().optional(),
 });
 
+/** A story's pull/merge request on the forge (Phase 3, git.provider other than local). */
+export const StoryPrSchema = z.object({
+  number: z.number().int().positive(),
+  url: z.string(),
+  state: z.enum(["open", "closed", "merged"]),
+  /** Checks on the pushed head: none, pending, success or failure. */
+  rollup: z.enum(["none", "pending", "success", "failure"]).default("none"),
+  checks: z
+    .array(
+      z.object({
+        name: z.string(),
+        state: z.enum(["pending", "success", "failure", "skipped"]),
+        url: z.string().optional(),
+      }),
+    )
+    .default([]),
+  review: z.enum(["approved", "changes_requested", "required", "none"]).default("none"),
+  head_sha: z.string().optional(),
+  pushed_at: z.string().optional(),
+  /** What the merge waits for: CI, or a human's approval on the forge. */
+  waiting: z.enum(["ci", "review"]).optional(),
+  ci_failures: z.number().int().nonnegative().default(0),
+});
+export type StoryPr = z.infer<typeof StoryPrSchema>;
+
 export const StorySchema = z.object({
   id: StoryIdSchema,
   epic: EpicIdSchema.optional(),
@@ -97,6 +122,7 @@ export const StorySchema = z.object({
   summary: z.string().optional(),
   files_changed: z.array(z.string()).default([]),
   merged_sha: z.string().optional(),
+  pr: StoryPrSchema.optional(),
   history: z
     .array(z.object({ ...Timestamped, from: z.string(), to: z.string(), reason: z.string().optional() }))
     .default([]),
@@ -122,6 +148,14 @@ export const SprintSchema = z.object({
   finished_at: z.string().optional(),
   /** Unfinished stories from the previous sprint that this one took over. */
   carried_over: z.array(z.string()).default([]),
+  /** The integration → main PR opened at sprint end, for the human to merge on the forge. */
+  promote: z
+    .object({
+      number: z.number().int().positive(),
+      url: z.string(),
+      state: z.enum(["open", "closed", "merged"]),
+    })
+    .optional(),
 });
 export type Sprint = z.infer<typeof SprintSchema>;
 

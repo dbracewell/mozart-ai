@@ -11,7 +11,7 @@ import { computeMetrics, type Metrics } from "../report/metrics.ts";
 import { nextStep } from "../report/views.ts";
 import { sprintCriticalPath } from "../workflow/backlog.ts";
 import { gateStatus, type GateStatus } from "../workflow/gates.ts";
-import { gateItem, storyItems, type NeedsYouItem } from "../workflow/needs-you.ts";
+import { gateItem, promoteItem, storyItems, type NeedsYouItem } from "../workflow/needs-you.ts";
 
 export type EngineState = "running" | "idle" | "paused" | "planning" | "stopping" | "read_only";
 
@@ -48,6 +48,11 @@ export interface StoryCard {
   since?: string;
   costUsd: number;
   runs: number;
+  /** Its pull/merge request, with a forge provider. */
+  pr?: Pick<
+    NonNullable<Story["pr"]>,
+    "number" | "url" | "state" | "rollup" | "review" | "waiting" | "checks"
+  >;
 }
 
 export interface AgentCard {
@@ -123,6 +128,8 @@ export function buildState(
   const gate = gateItem(ledger, project);
   if (gate) needs.push(gate);
   needs.push(...storyItems(stories));
+  const promote = promoteItem(ledger);
+  if (promote) needs.push(promote);
   if (sprint?.status === "started" && metrics.sprintCostUsd >= project.budget.per_sprint_usd)
     needs.push({
       kind: "budget",
@@ -147,7 +154,8 @@ export function buildState(
     generatedAt: new Date().toISOString(),
     serve,
     gates: gateStatus(ledger, project),
-    next: needs.length ? undefined : nextStep(ledger, project, { ui: true }),
+    // The promote PR does not hold up planning the next sprint.
+    next: needs.some((i) => i.kind !== "promote") ? undefined : nextStep(ledger, project, { ui: true }),
     needsYou: needs,
     sprint: sprint && {
       id: sprint.id,
@@ -180,6 +188,15 @@ export function buildState(
       since: s.history.at(-1)?.at,
       costUsd: byStory.get(s.id)?.cost ?? 0,
       runs: byStory.get(s.id)?.runs ?? 0,
+      pr: s.pr && {
+        number: s.pr.number,
+        url: s.pr.url,
+        state: s.pr.state,
+        rollup: s.pr.rollup,
+        review: s.pr.review,
+        waiting: s.pr.waiting,
+        checks: s.pr.checks,
+      },
     })),
     team: team.agents.map((a) => {
       const rs = agentRuns.get(a.name) ?? [];

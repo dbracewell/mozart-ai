@@ -237,19 +237,29 @@ export class GitHubProvider implements GitProvider {
     return tail(parts.join("\n"), max);
   }
 
-  async reviewComments(n: number): Promise<string[]> {
+  async reviewComments(n: number, since?: string): Promise<string[]> {
     const pr = JSON.parse(await this.gh(["pr", "view", String(n), "--json", "reviews"])) as {
-      reviews?: { state?: string; body?: string }[];
+      reviews?: { state?: string; body?: string; submittedAt?: string }[];
     };
-    const out = (pr.reviews ?? [])
-      .filter((r) => r.state === "CHANGES_REQUESTED" && r.body?.trim())
-      .map((r) => r.body!.trim());
+    const after = (at?: string) => !since || !at || Date.parse(at) > Date.parse(since);
+    const requested = (pr.reviews ?? []).filter(
+      (r) => r.state === "CHANGES_REQUESTED" && after(r.submittedAt),
+    );
+    if (since && !requested.length) return [];
+    const out = requested.filter((r) => r.body?.trim()).map((r) => r.body!.trim());
+    if (!out.length) out.push("(the reviewer requested changes without a summary comment)");
     const lines = await this.exec(this.bin, ["api", `repos/{owner}/{repo}/pulls/${n}/comments`], {
       cwd: this.repo,
     });
     if (lines.code === 0)
-      for (const c of JSON.parse(lines.stdout) as { path?: string; line?: number; body?: string }[])
-        if (c.body?.trim()) out.push(`${c.path ?? ""}${c.line ? `:${c.line}` : ""}: ${c.body.trim()}`);
+      for (const c of JSON.parse(lines.stdout) as {
+        path?: string;
+        line?: number;
+        body?: string;
+        created_at?: string;
+      }[])
+        if (c.body?.trim() && after(c.created_at))
+          out.push(`${c.path ?? ""}${c.line ? `:${c.line}` : ""}: ${c.body.trim()}`);
     return out;
   }
 

@@ -50,7 +50,7 @@ describe("GitHub provider against the fake forge", () => {
     writeFileSync(join(repo, "a.txt"), "fixed\n");
     g(repo, "commit", "-q", "-am", "fix a");
     g(repo, "checkout", "-q", "main");
-    await pushBranch(repo, "origin", "mozart/S-001-a", true);
+    await pushBranch(repo, "origin", "mozart/S-001-a", forge.git("rev-parse", "mozart/S-001-a"));
     expect((await gh.getChangeRequest(1)).rollup).toBe("pending");
     expect((await gh.getChangeRequest(1)).rollup).toBe("success");
     expect(await gh.findChangeRequest("mozart/S-001-a", "main")).toMatchObject({ number: 1, state: "open" });

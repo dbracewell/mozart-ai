@@ -11,6 +11,9 @@ import { finishConflictResolution, mergeStory, prepareConflictResolution, runShe
 import { commitAll, createStoryWorktree, removeWorktree, type StoryWorktree } from "../git/worktree.ts";
 import { byNaturalId } from "../ledger/ledger.ts";
 import type { Story, StoryNote } from "../ledger/schemas.ts";
+import { createProvider } from "../git/providers/index.ts";
+import type { GitProvider } from "../git/providers/types.ts";
+import { cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
@@ -64,6 +67,10 @@ export class Engine {
   private rateLimitHits = new Map<string, number>();
   private storyCost = new Map<string, number>();
   private sprintCost = 0;
+  /** The forge stories merge through; undefined for a local project. */
+  private readonly provider: GitProvider | undefined;
+  /** Sleeping PR polls, woken by checkPrs() or a stop. */
+  private wakers = new Set<() => void>();
 
   constructor(rt: Runtime, team: Team, opts: EngineOptions = {}) {
     this.rt = { ...rt, signal: this.controller.signal };
@@ -71,6 +78,39 @@ export class Engine {
     this.log = opts.log ?? (() => {});
     this.broker = new ContextBroker(rt.ledger, rt.project);
     this.backoffMs = opts.rateLimitBackoffMs ?? 60_000;
+    this.provider = createProvider(rt.ledger.repo, rt.project);
+  }
+
+  /** Polls waiting PRs now instead of at their next interval (the human approved one, say). */
+  checkPrs(): void {
+    for (const w of [...this.wakers]) w();
+  }
+
+  private sleepOrWake(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        this.wakers.delete(done);
+        this.controller.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const t = setTimeout(done, ms);
+      this.wakers.add(done);
+      this.controller.signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  private cloudContext(): CloudContext {
+    return {
+      ledger: this.ledger,
+      project: this.project,
+      provider: this.provider!,
+      gitLock: this.gitLock,
+      log: this.log,
+      save: (s) => this.save(s),
+      stopping: () => this.stopping,
+      sleep: (ms) => this.sleepOrWake(ms),
+    };
   }
 
   private get ledger() {
@@ -156,6 +196,20 @@ export class Engine {
           ? `Retro: ${r.accepted} learning(s) accepted, ${r.rejected} rejected${r.report ? `; see ${r.report}` : ""}.`
           : `The retro failed (${r.error}); learnings stay pending.`,
       );
+    }
+    if (done && !this.stopping && this.provider && this.project.git.promote_pr) {
+      try {
+        const promote = await openPromotePr(this.cloudContext(), sprint, this.sprintCost);
+        if (promote) {
+          sprint.promote = promote;
+          this.log(
+            `Opened ${promote.url} to promote ${sprint.id} to ${this.project.git.main_branch}: merge it on the forge.`,
+          );
+        }
+      } catch (e) {
+        this.log(`Could not open the promote PR: ${(e as Error).message}`);
+        this.ledger.appendEvent("engine.error", { data: { error: `promote PR: ${(e as Error).message}` } });
+      }
     }
     if (done) {
       sprint.status = "done";
@@ -800,6 +854,7 @@ export class Engine {
     this.to(s, "merging");
     const wt = this.worktreeOf(s);
     if (!wt) throw new Error("verified story has no worktree");
+    if (this.provider) return this.mergeThroughForge(s, wt);
     const out = await this.gitLock.run(() =>
       mergeStory(this.ledger.repo, wt, {
         integration: this.integration,
@@ -807,32 +862,91 @@ export class Engine {
         testTimeoutSec: this.project.workflow.test_timeout_minutes * 60,
       }),
     );
-    if (out.status === "merged") {
-      s.merged_sha = out.sha;
-      this.to(s, "merged", out.sha.slice(0, 10));
-      this.ledger.appendEvent("merge.merged", { story: s.id, data: { sha: out.sha } });
-      // Findings from passing reviews would otherwise reach no one (Phase 1 exit finding 3).
-      const notes = s.reviews
-        .filter((r) => r.cycle === s.review_cycles && r.verdict === "pass")
-        .flatMap((r) => r.findings.map((text) => ({ source: r.role, text })));
-      const added = this.ledger.addFollowUps(s.id, notes);
-      if (added.length)
-        this.ledger.appendEvent("followup.recorded", { story: s.id, data: { ids: added.map((u) => u.id) } });
-      await this.gitLock.run(() =>
-        removeWorktree(this.ledger.repo, wt, { deleteBranch: this.project.git.delete_merged_branches }),
-      );
-      s.worktree = undefined;
-      return this.to(s, "done");
+    if (out.status === "merged") return this.merged(s, wt, out.sha);
+    if (out.status === "conflict") return this.conflicted(s, out.files);
+    this.testsFailedOnIntegration(s, out.output);
+  }
+
+  private async merged(s: Story, wt: StoryWorktree, sha: string, how?: string): Promise<void> {
+    s.merged_sha = sha;
+    this.to(s, "merged", how ?? sha.slice(0, 10));
+    this.ledger.appendEvent("merge.merged", { story: s.id, data: { sha, pr: s.pr?.number } });
+    // Findings from passing reviews would otherwise reach no one (Phase 1 exit finding 3).
+    const notes = s.reviews
+      .filter((r) => r.cycle === s.review_cycles && r.verdict === "pass")
+      .flatMap((r) => r.findings.map((text) => ({ source: r.role, text })));
+    const added = this.ledger.addFollowUps(s.id, notes);
+    if (added.length)
+      this.ledger.appendEvent("followup.recorded", { story: s.id, data: { ids: added.map((u) => u.id) } });
+    await this.gitLock.run(() =>
+      removeWorktree(this.ledger.repo, wt, { deleteBranch: this.project.git.delete_merged_branches }),
+    );
+    s.worktree = undefined;
+    this.to(s, "done");
+  }
+
+  private conflicted(s: Story, files: string[]): void {
+    this.note(s, "conflict", `Merging into ${this.integration} conflicted in: ${files.join(", ")}`);
+    this.ledger.appendEvent("merge.conflict", { story: s.id, data: { files } });
+    this.to(s, "conflict", files.join(", "));
+  }
+
+  private async mergeThroughForge(s: Story, wt: StoryWorktree): Promise<void> {
+    const out = await cloudMerge(this.cloudContext(), s, wt);
+    const pr = s.pr ? `PR #${s.pr.number}` : "the PR";
+    switch (out.status) {
+      case "merged":
+        return this.merged(s, wt, out.sha, `${pr}${out.by === "human" ? ", merged on the forge" : ""}`);
+      case "conflict":
+        return this.conflicted(s, out.files);
+      case "tests_failed":
+        return this.testsFailedOnIntegration(s, out.output);
+      case "ci_failed": {
+        this.note(
+          s,
+          "test_failure",
+          `CI failed on ${pr} (${out.checks.join(", ") || "checks"}), although the tests passed locally. Make the change pass in CI too. The failing checks' log:\n${capTail(out.log, 6000)}`,
+        );
+        this.ledger.appendEvent("merge.ci_failed", {
+          story: s.id,
+          data: { number: s.pr?.number, url: s.pr?.url, checks: out.checks },
+        });
+        const n = s.pr?.ci_failures ?? 1;
+        if (n > this.project.workflow.max_retries) {
+          this.to(s, "escalated", `CI failed ${n} times on ${pr}`);
+          this.ledger.appendEvent("story.needs_human", {
+            story: s.id,
+            data: { reason: "escalated", detail: `CI failed ${n} times on ${pr}` },
+          });
+          return;
+        }
+        return this.to(s, "changes_requested", `CI failed on ${pr}`);
+      }
+      case "changes_requested":
+        this.note(
+          s,
+          "findings",
+          `A reviewer requested changes on ${pr}:\n${out.comments.map((c) => `- ${c}`).join("\n") || "- (no comments)"}`,
+        );
+        this.ledger.appendEvent("pr.changes_requested", { story: s.id, data: { number: s.pr?.number } });
+        return this.to(s, "changes_requested", `changes requested on ${pr}`);
+      case "escalate":
+        this.to(s, "escalated", out.reason);
+        this.ledger.appendEvent("story.needs_human", {
+          story: s.id,
+          data: { reason: "escalated", detail: out.reason },
+        });
+        return;
+      case "interrupted":
+        return this.to(s, "verified", `stopped while waiting on ${pr}`);
     }
-    if (out.status === "conflict") {
-      this.note(s, "conflict", `Merging into ${this.integration} conflicted in: ${out.files.join(", ")}`);
-      this.ledger.appendEvent("merge.conflict", { story: s.id, data: { files: out.files } });
-      return this.to(s, "conflict", out.files.join(", "));
-    }
+  }
+
+  private testsFailedOnIntegration(s: Story, output: string): void {
     this.note(
       s,
       "test_failure",
-      `After rebasing onto ${this.integration} (which has newer merged work), the tests fail:\n${capTail(out.output, 6000)}`,
+      `After rebasing onto ${this.integration} (which has newer merged work), the tests fail:\n${capTail(output, 6000)}`,
     );
     this.ledger.appendEvent("merge.tests_failed", { story: s.id });
     this.to(s, "changes_requested", "tests fail on the integration branch");

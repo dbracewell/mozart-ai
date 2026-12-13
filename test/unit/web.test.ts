@@ -233,3 +233,22 @@ describe("time labels", () => {
     expect(timeLabels([t0 + 10_000, t0 + 20_000])).toEqual(["10:40:10", "10:40:20"]);
   });
 });
+
+describe("PR labels", () => {
+  it("names the state that matters to the human", async () => {
+    const { prLabel } = await import("../../web/lib/pr.ts");
+    const pr = {
+      number: 4,
+      url: "u",
+      state: "open" as const,
+      rollup: "pending" as const,
+      review: "none" as const,
+      checks: [],
+    };
+    expect(prLabel(pr)).toEqual({ text: "PR #4 · CI running", tone: "active" });
+    expect(prLabel({ ...pr, rollup: "failure" }).tone).toBe("critical");
+    expect(prLabel({ ...pr, rollup: "success", waiting: "review" }).text).toBe("PR #4 · your review");
+    expect(prLabel({ ...pr, state: "merged" })).toEqual({ text: "PR #4 merged", tone: "good" });
+    expect(prLabel({ ...pr, rollup: "none" }).text).toBe("PR #4 · no checks yet");
+  });
+});

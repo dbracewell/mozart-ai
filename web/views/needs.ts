@@ -134,6 +134,32 @@ function Item({ item, isNew }: { item: NeedsYouItem; isNew: boolean }) {
           ${item.run ? html`<a class="btn ghost" href=${`#/run/${item.run}`}>What the agent said</a>` : null}
         </div>
       </article>`;
+    case "pr_review":
+      return html`<article class=${cls}>
+        <div class="need-kind">PR review</div>
+        <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
+        <p>
+          CI passed on PR #${item.number}. Review it on the forge: Mozart merges it when you approve, and
+          sends requested changes back to the engineer.
+        </p>
+        <div class="row">
+          <a class="btn primary" href=${item.url} target="_blank" rel="noopener">Open PR #${item.number}</a>
+          <${Busy} kind="ghost" onClick=${() => command("check-prs")}>I've reviewed it: check now<//>
+        </div>
+      </article>`;
+    case "promote":
+      return html`<article class=${cls}>
+        <div class="need-kind">Promote</div>
+        <h3>Merge ${item.sprint} into the main branch</h3>
+        <p>
+          The sprint's stories are merged into the integration branch. PR #${item.number} brings them to the
+          main branch; Mozart never merges it, so review and merge it on the forge.
+        </p>
+        <div class="row">
+          <a class="btn primary" href=${item.url} target="_blank" rel="noopener">Open PR #${item.number}</a>
+          <${Busy} kind="ghost" onClick=${() => command("check-promote")}>I've merged it<//>
+        </div>
+      </article>`;
     case "budget":
       return html`<article class=${cls}>
         <div class="need-kind critical">Budget</div>
@@ -149,7 +175,8 @@ function Item({ item, isNew }: { item: NeedsYouItem; isNew: boolean }) {
 
 function Next({ st }: { st: DashboardState }) {
   const s = st.serve;
-  const waiting = st.needsYou.length > 0;
+  // The promote PR can wait while the next sprint is planned.
+  const waiting = st.needsYou.some((i) => i.kind !== "promote");
   // With items above, only say something when the team is busy or there is something else to do.
   if (waiting && s.engine !== "running" && s.engine !== "planning" && s.engine !== "paused") return null;
   const running = st.stories.filter((x) => x.active);

@@ -1,4 +1,6 @@
 // htm bound to Preact, Markdown rendering, and small shared components.
+import { prLabel } from "./lib/pr.ts";
+import type { StoryPr } from "./lib/types.ts";
 import { h, type ComponentChildren } from "preact";
 import htm from "htm";
 import { marked } from "marked";
@@ -46,6 +48,11 @@ export function StatusPill({ status }: { status: StoryStatus }) {
   return html`<span class=${`pill tone-${statusTone(status)}`}
     ><i aria-hidden="true"></i>${STATUS_LABEL[status]}</span
   >`;
+}
+
+export function PrPill({ pr }: { pr: StoryPr }) {
+  const l = prLabel(pr);
+  return html`<span class=${`pill tone-${l.tone}`}><i aria-hidden="true"></i>${l.text}</span>`;
 }
 
 export function StoryLink({ id, children }: { id: string; children?: ComponentChildren }) {

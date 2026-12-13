@@ -29,11 +29,26 @@ export async function remoteUrl(repo: string, remote: string): Promise<string | 
   return r.ok ? r.stdout.trim() : undefined;
 }
 
-/** Pushes `branch` to `remote`; `force` uses --force-with-lease (after a rebase). */
-export async function pushBranch(repo: string, remote: string, branch: string, force = false): Promise<void> {
+/**
+ * Pushes `branch` to `remote`. With `expect` (the remote's sha Mozart last saw, or "" for "must not
+ * exist yet") it force-pushes with that lease, so a rebased branch replaces Mozart's own push but
+ * never someone else's.
+ */
+export async function pushBranch(
+  repo: string,
+  remote: string,
+  branch: string,
+  expect?: string,
+): Promise<void> {
   const args = ["push", "--quiet", "--no-verify"];
-  if (force) args.push("--force-with-lease");
+  if (expect !== undefined) args.push(`--force-with-lease=refs/heads/${branch}:${expect}`);
   await git(repo, [...args, remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+}
+
+/** The remote's sha for `branch`, or undefined if it has none. */
+export async function remoteSha(repo: string, remote: string, branch: string): Promise<string | undefined> {
+  const r = await gitTry(repo, ["ls-remote", "--heads", remote, `refs/heads/${branch}`]);
+  return r.ok ? r.stdout.split(/\s/)[0] || undefined : undefined;
 }
 
 export async function deleteRemoteBranch(repo: string, remote: string, branch: string): Promise<void> {

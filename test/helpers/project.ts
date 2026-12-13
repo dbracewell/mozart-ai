@@ -6,11 +6,15 @@ import { loadContext, type CliContext } from "../../src/cli/runtime.ts";
 import { initProject } from "../../src/init.ts";
 import { LAYOUT } from "../../src/ledger/ledger.ts";
 import { approve } from "../../src/workflow/gates.ts";
+import type { FakeForgeState } from "../../bin/mozart-fake-forge.ts";
+import { fakeForge, type FakeForge } from "./forge.ts";
 import { tempDir, tempRepo, writeScenario } from "./tmp.ts";
 
 export interface FakeProject extends CliContext {
   repo: string;
   scenario: string;
+  /** With the `forge` option: the fake GitHub the project merges through. */
+  forge?: FakeForge;
 }
 
 export interface FakeProjectOptions {
@@ -20,6 +24,8 @@ export interface FakeProjectOptions {
   team?: string;
   /** Extra YAML appended to project.yaml. */
   project?: Record<string, unknown>;
+  /** Merge through a fake GitHub (bin/mozart-fake-forge.ts) with this initial state. */
+  forge?: Partial<FakeForgeState>;
 }
 
 export async function fakeProject(
@@ -28,6 +34,7 @@ export async function fakeProject(
 ): Promise<FakeProject> {
   const repo = tempRepo(opts.files ?? { "README.md": "toy\n" });
   await initProject(repo, { testCommand: opts.testCommand ?? "true" });
+  const forge = opts.forge ? fakeForge(repo, opts.forge) : undefined;
   const sc = writeScenario(tempDir(), scenario);
   const h = `fake:${sc}`;
   writeFileSync(
@@ -44,11 +51,14 @@ export async function fakeProject(
     const merged = deepMerge(parse(readFileSync(p, "utf8")), {
       workflow: { retro: false },
       notifications: { desktop: false },
+      ...(forge && {
+        git: { provider: "github", cli: forge.cli, poll_seconds: 0.05, ci_grace_seconds: 0 },
+      }),
     });
     writeFileSync(p, stringify(opts.project ? deepMerge(merged, opts.project) : merged));
   }
   const ctx = await loadContext(repo);
-  return { ...ctx, repo, scenario: sc };
+  return { ...ctx, repo, scenario: sc, forge };
 }
 
 /** Writes product files and approves them (G1). */
