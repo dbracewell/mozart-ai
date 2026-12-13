@@ -40,6 +40,7 @@ export class ClaudeStreamParser implements StreamParser {
   private session: string | undefined;
   private running: Usage = { inputTokens: 0, outputTokens: 0 };
   private tokens: TokenCounts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  private readonly perMessage = new Map<string, ClaudeUsage>();
   private model: string | undefined;
   private total: Usage | undefined;
   private error: string | undefined;
@@ -77,21 +78,29 @@ export class ClaudeStreamParser implements StreamParser {
       }
       const u: ClaudeUsage | undefined = rec.message?.usage;
       if (u) {
-        const ev = { inputTokens: inputTokens(u), outputTokens: u.output_tokens ?? 0 };
-        this.tokens = {
-          input: this.tokens.input + (u.input_tokens ?? 0),
-          output: this.tokens.output + (u.output_tokens ?? 0),
-          cacheRead: this.tokens.cacheRead + (u.cache_read_input_tokens ?? 0),
-          cacheWrite: this.tokens.cacheWrite + (u.cache_creation_input_tokens ?? 0),
-        };
+        // The CLI sends one assistant record per content block, each repeating its message's usage:
+        // count a message once (by id), keeping its latest usage.
+        const key = rec.message?.id ?? `#${this.perMessage.size}`;
+        const before = this.running;
+        this.perMessage.set(key, u);
+        this.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        let inTok = 0;
+        for (const m of this.perMessage.values()) {
+          this.tokens.input += m.input_tokens ?? 0;
+          this.tokens.output += m.output_tokens ?? 0;
+          this.tokens.cacheRead += m.cache_read_input_tokens ?? 0;
+          this.tokens.cacheWrite += m.cache_creation_input_tokens ?? 0;
+          inTok += inputTokens(m);
+        }
         // Live estimate from list prices, so the budget stop works mid-run (H1).
         const estimate = estimateCost(this.model, this.tokens);
-        this.running = {
-          inputTokens: this.running.inputTokens + ev.inputTokens,
-          outputTokens: this.running.outputTokens + ev.outputTokens,
+        this.running = { inputTokens: inTok, outputTokens: this.tokens.output, costUsd: estimate };
+        evs.push({
+          type: "usage",
+          inputTokens: inTok - before.inputTokens,
+          outputTokens: this.tokens.output - before.outputTokens,
           costUsd: estimate,
-        };
-        evs.push({ type: "usage", ...ev, costUsd: estimate });
+        });
       }
     } else if (rec.type === "user") {
       for (const c of rec.message?.content ?? []) {

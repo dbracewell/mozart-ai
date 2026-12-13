@@ -120,6 +120,8 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
 
 ## Phase 3 notes (observed 2026-12-13)
 
+- **Claude Code sends one assistant record per content block** (seen in the Phase 3 exit run, December 2026), each repeating the whole message's usage. Summing usage per record overstated the live cost about 8x: an engineer run was stopped by the $2 budget at a real $0.23. The parser now keys usage by `message.id` and keeps the latest per message. The `result` record's `total_cost_usd` was never affected.
+
 - **agy's sandbox cannot allow loopback sockets.** In `auto --sandbox` mode, `node` listening on 127.0.0.1 fails with `EPERM` (reproduced with a one-line probe). `--settings` accepts only known `settings.json` keys. The only sandbox ones are `enableTerminalSandbox` and `sandboxProxy` (an HTTP proxy for outbound requests), and neither permits a local listener. The binary has an internal `sandbox_allow_network` user setting, but `--settings` rejects it. Running without `--sandbox` would leave `auto` mode with no command checks, so Mozart keeps the sandbox. Tests that start a local server must run in a role on Claude Code (the tester, by default) or be marked as unrunnable in the review. Security reviews on agy read the code and run the other tests.
 - **Tool advice for every role.** Every system prompt now says to write files with Write/Edit (not heredocs, `echo >`, `sed -i`), to read with the read tools, and not to `cd` (`TOOL_ADVICE` in `src/roles.ts`). These are the forms both harnesses' checks refused in the Phase 2 exit run.
 

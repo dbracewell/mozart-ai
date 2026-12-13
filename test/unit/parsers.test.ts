@@ -168,6 +168,35 @@ describe("Claude live cost estimate (H1)", () => {
     expect(p.usage().costUsd).toBeCloseTo(0.0836, 3);
   });
 
+  it("counts a message's usage once when the CLI sends one record per content block", () => {
+    // Claude Code 2.x (seen in the Phase 3 exit run): each content block of a message comes as its own
+    // assistant record, repeating the message's usage. Summing per record overstated cost ~8x.
+    const usage = {
+      input_tokens: 2,
+      cache_creation_input_tokens: 10000,
+      cache_read_input_tokens: 80000,
+      output_tokens: 10,
+    };
+    const rec = (id: string, content: unknown, out = 10) =>
+      JSON.stringify({
+        type: "assistant",
+        message: { id, content: [content], usage: { ...usage, output_tokens: out } },
+      });
+    const p = new ClaudeStreamParser("/work/repo", "sonnet");
+    const evs = replay(p, [
+      rec("m1", { type: "text", text: "reading" }),
+      rec("m1", { type: "tool_use", id: "t1", name: "Read", input: { file_path: "a" } }),
+      rec("m1", { type: "tool_use", id: "t2", name: "Read", input: { file_path: "b" } }, 40),
+      rec("m2", { type: "text", text: "done" }),
+    ]);
+    expect(p.usage()).toMatchObject({ inputTokens: 2 * 90002, outputTokens: 50 });
+    const deltas = evs.flatMap((e) => (e.type === "usage" ? [e.inputTokens] : []));
+    expect(deltas.reduce((a, b) => a + b, 0)).toBe(2 * 90002);
+    const one = new ClaudeStreamParser("/work/repo", "sonnet");
+    replay(one, [rec("m1", { type: "text", text: "x" }, 40), rec("m2", { type: "text", text: "y" })]);
+    expect(p.usage().costUsd).toBeCloseTo(one.usage().costUsd!, 6);
+  });
+
   it("emits running estimates on usage events", () => {
     const p = new ClaudeStreamParser("/work/repo", "sonnet");
     const evs = replay(p, fixture("claude-code/budget-error.jsonl"));
