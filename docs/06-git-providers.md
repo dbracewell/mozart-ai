@@ -34,45 +34,62 @@ Local "reviews" are stored as `Review` records in the ledger (verdict, findings,
 
 ## Provider abstraction
 
+Built in Phase 3 (`src/git/providers/`). A local project has no provider: `git.provider: local` keeps the local fast-forward merge. A forge provider covers what the merge flow needs; git itself (push with a lease, fetch, delete a remote branch) stays plain `git` against `git.remote`.
+
 ```ts
 interface GitProvider {
-  id: "local" | "github" | "gitlab" | "gitea";
-  probe(): Promise<{ installed: boolean; authenticated: boolean; repo?: string }>;
-  push(branch: string): Promise<void>;
-  openChangeRequest(o: { branch; base; title; body; draft?: boolean; labels? }): Promise<ChangeRequestRef>;
-  getChangeRequest(ref): Promise<{ state; mergeable; reviews; checks }>;
-  comment(ref, body: string): Promise<void>;
-  merge(ref, method: "merge" | "squash" | "rebase"): Promise<void>;
-  createIssue?(o): Promise<IssueRef>;     // optional backlog mirroring
-  updateIssue?(ref, o): Promise<void>;
+  id: "github" | "gitlab" | "gitea";
+  probe(): Promise<ProbeResult>;            // installed, version, signed in, repo, default branch, verified?
+  openChangeRequest(o: { head; base; title; bodyFile; draft? }): Promise<ChangeRequest>;
+  updateChangeRequest(n, o: { title?; bodyFile? }): Promise<void>;
+  findChangeRequest(head, base): Promise<ChangeRequest | undefined>;   // crash recovery
+  getChangeRequest(n): Promise<ChangeRequest>;   // state, mergeable, review, head sha, checks + rollup
+  failedCheckLog(cr, max): Promise<string>;
+  reviewComments(n, since?): Promise<string[]>;  // only reviews newer than Mozart's last push
+  comment(n, bodyFile): Promise<void>;
+  merge(n, method: "merge" | "squash" | "rebase"): Promise<void>;
+  createIssue?(o): Promise<{ number; url }>;     // issue mirroring
+  updateIssue?(n, o): Promise<void>;
 }
 ```
 
-## Provider command mapping
+Every CLI call goes through one injected `exec(bin, argv)`: no shell, so titles and bodies are never interpreted. Bodies go through a file where the CLI takes one. Errors are redacted of token-shaped strings, and the probe records the version and repository but not the account. Mozart never creates the hosted repository: the human does, then `mozart init --provider github` or `mozart remote check` verifies the CLI and the remote and pushes `main` and the integration branch if they are missing.
 
-| Operation | GitHub (`gh`) | GitLab (`glab`) | Gitea / Forgejo (`tea`) |
+## Provider command mapping (as built)
+
+| Operation | GitHub (`gh`), **tested for real** | GitLab (`glab`), fake only | Gitea / Forgejo (`tea api`), fake only |
 |-----------|---------------|-----------------|--------------------------|
-| Auth check | `gh auth status` | `glab auth status` | `tea login list` |
-| Open PR/MR | `gh pr create --base B --head H --title T --body-file F` | `glab mr create -s H -b B -t T -d D` | `tea pr create --base B --head H --title T --description D` |
-| Status / checks | `gh pr view N --json state,mergeable,reviews,statusCheckRollup`; `gh pr checks N` | `glab mr view N -F json`; `glab ci status` | `tea pr N` / `tea api` (CI via Gitea Actions API) |
-| Comment | `gh pr comment N --body-file F` | `glab mr note N -m M` | `tea comment N "M"` |
-| Merge | `gh pr merge N --squash` | `glab mr merge N --squash` | `tea pr merge N --style squash` |
-| Issues | `gh issue create/edit` | `glab issue create/update` | `tea issue create` |
-| Raw API fallback | `gh api` | `glab api` | `tea api` |
+| Probe | `gh --version`, `gh auth status` (exit code only), `gh repo view --json nameWithOwner,defaultBranchRef` | `glab --version`, `glab auth status`, `glab repo view -F json` | `tea --version`, `tea api user`, `GET repos/{o}/{r}` (owner/name from the remote URL) |
+| Open | `gh pr create --base --head --title --body-file [--draft]` | `glab mr create --source-branch --target-branch --title --description --yes` | `POST repos/{o}/{r}/pulls` (draft: "WIP:" title) |
+| Find by branch | `gh pr list --head --base --state all --json …` | `glab api "projects/:id/merge_requests?source_branch=…&target_branch=…&state=all"` | `GET pulls?state=all`, filtered |
+| Status | `gh pr view N --json state,mergeable,reviewDecision,statusCheckRollup,headRefOid,…` | `glab mr view N -F json` (`head_pipeline`, `detailed_merge_status`) + `glab api …/approvals` | `GET pulls/N`, `GET commits/{sha}/status`, `GET pulls/N/reviews` |
+| Failed CI log | `gh run view <run> --log-failed` | `glab api …/pipelines/P/jobs`, `…/jobs/J/trace` | none in the API: failing statuses and their links |
+| Review comments | `gh pr view N --json reviews`, `gh api repos/{owner}/{repo}/pulls/N/comments` | `glab api …/merge_requests/N/notes` | `GET pulls/N/reviews` |
+| Update / comment | `gh pr edit`, `gh pr comment --body-file` | `glab mr update`, `glab mr note -m` | `PATCH pulls/N`, `POST issues/N/comments` |
+| Merge | `gh pr merge N --squash\|--merge\|--rebase` (not `--delete-branch`, which touches local branches) | `glab mr merge N --yes [--squash\|--rebase]` | `POST pulls/N/merge {"Do": method}` |
+| Issues | `gh issue create/view/edit/close/reopen`, labels made with `gh label create --force` | `glab issue create/view/update/close/reopen` | `POST/PATCH issues`, labels by id (`GET/POST labels`, `PUT issues/N/labels`) |
 
 Notes:
-- Command flags differ by CLI version; each provider adapter probes the version and uses the raw API fallback for anything unsupported.
-- `tea` is the least feature-complete; expect to lean on `tea api` (Gitea REST) for CI status.
-- Forgejo is API-compatible with Gitea for these operations (assumption to verify).
+- gh is tested from 2.40 to 2.106 (the probe warns outside that range). GitLab and Gitea were built from their CLIs' documentation and GitLab's and Gitea's REST shapes. They run only against the fake forge (`bin/mozart-fake-forge.ts`), and their probes say so. Before relying on them, run the cloud tests against a real host.
+- glab has no description-file flag: bodies go as one argv value (no shell is involved). `tea api` takes `-X METHOD -d @file <endpoint>`; Mozart uses it for everything, since tea's own subcommands have no JSON output for these operations.
+- Forgejo is assumed API-compatible with Gitea for these calls (not verified).
 
-## Cloud mode workflow
+## Cloud mode workflow (as built, `src/workflow/cloud-merge.ts`)
 
-1. Story verified locally (tests, security, review runs).
-2. Mozart pushes the branch and opens a PR/MR with a generated body: story, acceptance criteria, test evidence, review verdicts, run links.
-3. Wait for CI (poll provider status with backoff). CI failure → story back to `changes_requested` with log excerpt.
-4. Optional human review gate (`require_human_pr_review: true`).
-5. Merge via CLI in dependency order; pull integration branch locally.
+1. The story is verified locally (implement, reviews).
+2. Under the git lock: bring the local integration branch level with the remote's (fast-forward, or push if the local one is ahead). Then rebase the story and run the tests locally, so CI is never the first to see a broken rebase. Push with `--force-with-lease=<branch>:<sha Mozart last saw>`: a rebased branch replaces Mozart's own push but never someone else's.
+3. Open the story's PR into `mozart/integration` (D5), or reuse it. The body (`src/git/pr-body.ts`) comes from the ledger: description, acceptance criteria, what changed, files, the local test evidence, the review verdicts and findings, the runs and their cost.
+4. Wait without the git lock: poll every `poll_seconds` (10 s), doubling up to 60 s. `s.pr` records the number, URL, checks and what the merge waits for (`ci` or `review`).
+   - CI failure: the failing checks' log goes to the engineer as a `test_failure` note (`changes_requested`), and the fix is pushed to the same PR. After `max_retries` failures the story escalates.
+   - No checks: with `require_ci: false` the PR merges after `ci_grace_seconds`; with `true` it waits for checks until the timeout.
+   - Checks still pending after `ci_timeout_minutes` (30): escalated.
+   - `require_human_pr_review` (D6): wait for an approval. Needs you shows "PR review" with a link and "I've reviewed it: check now". Requested changes go to the engineer. A forge keeps "changes requested" as the decision after new pushes, so only reviews submitted after Mozart's last push count. An older request means the PR waits for a re-review.
+   - The PR no longer merges cleanly (the remote integration moved): rebase again, up to three times. A closed PR, or a push by someone else to its branch, escalates.
+5. Merge through the CLI (`merge_method`, default squash), fast-forward the local integration branch to the remote's, delete the remote branch, and remove the worktree. A PR merged by hand on the forge is finished the same way.
+6. One merge at a time, as locally. Implementing and reviewing go on while a PR waits for CI.
+7. A stop or crash leaves the story `verified` with `s.pr`. The next merge sees the pushed head and the open PR, and resumes waiting without pushing again.
+8. At sprint end: one promote PR, integration → `main`, with the sprint's stories and their PRs. Mozart never merges it. Needs you shows it ("I've merged it" checks its state), and it does not hold up planning the next sprint.
 
-## Backlog mirroring (optional, later phase)
+## Backlog mirroring (built, `git.mirror_issues`)
 
-Mirror epics/stories to GitHub Issues / GitLab Issues / Gitea Issues so humans can follow along in the forge UI. The ledger stays authoritative; mirroring is one-way at first.
+One issue per story, created when the engine first sees the story and updated after each status change. Labels are `mozart`, `status:<status>` and the epic. The issue closes when the story is done or cancelled. Updates run one at a time after the transition that caused them. A failure is logged as `mirror.error` without stopping the sprint. One-way: the ledger stays authoritative, and edits on the forge are not read back.

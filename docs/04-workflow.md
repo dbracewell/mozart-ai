@@ -74,6 +74,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - Merge queue processes verified stories in dependency order.
 - Local mode: rebase/merge onto integration branch, run the test suite on the result, fast-forward if green.
 - Cloud mode: open PR/MR, wait for CI and (optionally) human review, then merge via provider CLI.
+  - Phase 3 (`git.provider: github`, also `gitlab`/`gitea` tested on fakes): the story is still rebased and tested locally, then pushed with a lease. Its PR into the remote integration branch is opened or reused, and its body is built from the ledger. CI is polled; a CI failure is a `changes_requested` note with the failing log, and the fix goes to the same PR. An approval on the forge is required with `require_human_pr_review`. The PR is merged through the CLI, and the local integration branch follows the remote's. At sprint end a promote PR (integration → main) is opened for the human to merge. Details in doc 06, "Cloud mode workflow".
 - Conflicts: attempt automatic rebase; if it fails, an engineer run resolves conflicts in a fresh worktree.
 - After merge: dependents become `ready`; worktree removed.
 

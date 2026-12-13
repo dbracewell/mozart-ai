@@ -139,6 +139,19 @@ export async function checkRemote(
     await pushBranch(repo, g.remote, g.integration_branch);
     out.lines.push(`pushed ${g.integration_branch} to ${g.remote}`);
   }
+  // The promote PR (integration → main) conflicts if main has changes integration lacks, as when
+  // `mozart init` commits .gitignore on main after the integration branch was cut (Phase 3 exit run).
+  const ahead = (
+    await gitTry(repo, [
+      "rev-list",
+      "--count",
+      `refs/heads/${g.integration_branch}..refs/heads/${g.main_branch}`,
+    ])
+  ).stdout.trim();
+  if (ahead && ahead !== "0")
+    out.lines.push(
+      `warning: ${g.main_branch} has ${ahead} commit(s) that ${g.integration_branch} lacks, so the promote PR may conflict: merge ${g.main_branch} into ${g.integration_branch} before the sprint`,
+    );
   if (p.defaultBranch && p.defaultBranch !== g.main_branch)
     out.lines.push(
       `warning: the forge's default branch is ${p.defaultBranch}, git.main_branch is ${g.main_branch}`,

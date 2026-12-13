@@ -55,7 +55,7 @@
 | **Reporter** | Metrics projections, PM report generation, notifications |
 | **Harness adapters** | Uniform interface over each harness CLI (see 05) |
 | **Workspace manager** | Worktree lifecycle, branch naming, merge queue, conflict detection |
-| **Git providers** | `local`, `github` (gh), `gitlab` (glab), `gitea` (tea) (see 06) |
+| **Git providers** | `local`, `github` (gh), `gitlab` (glab), `gitea` (tea) (see 06). Phase 3: `src/git/providers/` (one `exec` with no shell; GitHub tested for real, GitLab and Gitea against the fake forge); the cloud merge in `src/workflow/cloud-merge.ts`; issue mirroring in `src/workflow/mirror.ts` |
 | **Ledger and memory** | Persisted state, artifacts, event log, search index (see 08) |
 
 ## Project layout on disk
@@ -145,6 +145,8 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 | `mozart plan --next` | (Phase 2) the next sprint: the TM updates the design for new features and open follow-ups, the SM adds stories (ids continue), `sprint-NN.yaml` |
 | `mozart chat pm --continue` | (Phase 2) with a product, a steering conversation: progress questions answered from Mozart's facts, product changes written to `features.md` (re-arms G1) |
 | `mozart serve [--port 4600] [--open] [--read-only]` | (Phase 2) the dashboard and the engine in one process |
+| `mozart init --provider github\|gitlab\|gitea` | (Phase 3) merge through a forge: sets `git.provider` and runs the remote check |
+| `mozart remote check` | (Phase 3) the forge CLI is installed and signed in, the remote exists; pushes `main` and the integration branch if missing |
 
 **Phase 2: `mozart serve`.** One long-running process per project serves the dashboard on `127.0.0.1` and runs the engine whenever there is work. When the engine stops (done, needs the human, budget), the loop waits for a wake: a dashboard command, or a change under `.mozart/backlog`. Pause and resume map to `engine.stop()` and the next wake.
 

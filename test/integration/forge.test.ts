@@ -98,6 +98,11 @@ describe("GitHub provider against the fake forge", () => {
     expect(res.lines.join("\n")).toMatch(/pushed mozart\/integration to origin/);
     expect(forge.git("rev-parse", "mozart/integration")).toBe(g(repo, "rev-parse", "mozart/integration"));
     expect((await checkRemote(repo, cfg)).lines.join("\n")).toMatch(/is on origin and up to date/);
+    expect((await checkRemote(repo, cfg)).lines.join("\n")).not.toMatch(/promote PR may conflict/);
+    g(repo, "commit", "-q", "--allow-empty", "-m", "on main only");
+    expect((await checkRemote(repo, cfg)).lines.join("\n")).toMatch(
+      /warning: main has 1 commit\(s\) that mozart\/integration lacks, so the promote PR may conflict/,
+    );
 
     forge.update((s) => (s.authenticated = false));
     const bad = await checkRemote(repo, cfg);

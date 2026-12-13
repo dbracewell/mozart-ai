@@ -2,7 +2,7 @@
 
 > An orchestrator that conducts a team of AI agents through the software development lifecycle, driving existing coding harnesses (Claude Code, Codex CLI, Gemini CLI, ...) through their command lines.
 
-Status: **Phase 2 (visibility) done** (December 2026). `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. `mozart serve` runs the same loop from a local dashboard: a PM chat to steer the product, approvals, live board, plan graph and activity, costs and burndown, across several sprints, with desktop and webhook notifications. See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1](docs/spikes/phase-1-exit.md) and [Phase 2](docs/spikes/phase-2-exit.md) exit reports. Phase 3 (cloud git) is next.
+Status: **Phase 3 (cloud git) done** (December 2026). `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. `mozart serve` runs the same loop from a local dashboard: a PM chat to steer the product, approvals, live board, plan graph and activity, costs and burndown, across several sprints, with desktop and webhook notifications. With `git.provider: github`, each story merges through a pull request: CI failures go back to the engineer, and each sprint ends with a promote PR that only the human merges (GitLab and Gitea adapters exist, tested on fakes). See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1](docs/spikes/phase-1-exit.md), [Phase 2](docs/spikes/phase-2-exit.md) and [Phase 3](docs/spikes/phase-3-exit.md) exit reports. Phase 4 (memory and quality) is next.
 
 ## Documents
 
@@ -21,6 +21,7 @@ Status: **Phase 2 (visibility) done** (December 2026). `mozart init → chat pm 
 | — | [Phase 0 spike report](docs/spikes/phase-0-report.md) | What the spikes measured, go/no-go, what Phase 1 changes |
 | — | [Phase 1 exit report](docs/spikes/phase-1-exit.md) | The sample-app build: numbers, interventions, what Phase 2 changes |
 | — | [Phase 2 exit report](docs/spikes/phase-2-exit.md) | Sprint 2 from the dashboard: what it showed and missed, what Phase 3 changes |
+| — | [Phase 3 exit report](docs/spikes/phase-3-exit.md) | Sprint 3 through GitHub pull requests: CI fix loop, promote PR, two Mozart failures |
 
 Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
 

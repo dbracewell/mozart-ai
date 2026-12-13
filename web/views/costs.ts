@@ -60,8 +60,13 @@ function Burndown({ st }: { st: DashboardState }) {
     </svg>
     <${Tooltip} tip=${tip} />
     <p class="muted small">
-      ${p.forecastFinish ? `At this pace the sprint finishes around ${clock(p.forecastFinish).slice(0, 5)}.` : "No forecast yet: nothing finished."}
-      Dashed: forecast.
+      ${
+        p.burndown.at(-1)?.remaining === 0
+          ? `All points done at ${clock(p.burndown.at(-1)!.at).slice(0, 5)}.`
+          : p.forecastFinish
+            ? `At this pace the sprint finishes around ${clock(p.forecastFinish).slice(0, 5)}. Dashed: forecast.`
+            : "No forecast yet: nothing finished."
+      }
     </p>
   </div>`;
 }
