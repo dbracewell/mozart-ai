@@ -122,6 +122,7 @@ export function StoryView({ id }: { id: string }) {
           ${s.acceptance_criteria.map((c) => html`<li>${c}</li>`)}
         </ul>
         ${s.depends_on.length ? html`<p>After ${s.depends_on.map((x, i) => html`${i ? ", " : ""}<${StoryLink} id=${x} />`)}</p>` : null}
+        ${card?.role ? html`<p>Implemented by the ${roleLabel(card.role)}</p>` : null}
         ${s.needs.length ? html`<p>Reviews: ${s.needs.map(roleLabel).join(", ")}</p>` : null}
         ${s.areas.length ? html`<p class="muted small">Areas: ${s.areas.join(", ")}</p>` : null}
       <//>

@@ -184,7 +184,7 @@ export function claudePermissionArgs(
   cwd?: string,
   extraTools: string[] = [],
 ): string[] {
-  if (p.name === "planner") {
+  if (p.base === "planner") {
     // Edit rules cover every file tool (Write rules are ignored). A relative rule is resolved against
     // the session's current directory, which moves when the agent runs `cd` in Bash, so anchor each
     // glob at the run's cwd: `//abs/path/**` is Claude Code's syntax for an absolute path.

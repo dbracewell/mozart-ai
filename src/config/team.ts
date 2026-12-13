@@ -5,15 +5,15 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
-import { PROFILES } from "../harness/profiles.ts";
-import type { PermissionProfile, ProfileName } from "../harness/types.ts";
+import { builtinProfile, canImplement, PROFILES } from "../harness/profiles.ts";
+import type { PermissionProfile } from "../harness/types.ts";
 
 export const DEFAULT_TEAM_PATH = fileURLToPath(new URL("../../config/team.default.yaml", import.meta.url));
 export const PROMPTS_DIR = fileURLToPath(new URL("../../prompts/", import.meta.url));
 
 export const KNOWN_HARNESSES = ["claude-code", "agy", "codex", "opencode"];
 
-const ProfileName = z.enum(["planner", "engineer", "reviewer", "auditor"]);
+const ProfileKey = z.string().regex(/^[a-z][a-z0-9_-]*$/, "profile names are lowercase words");
 
 const AgentOverride = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "agent names are lowercase words joined by '-'"),
@@ -25,8 +25,10 @@ const RoleConfig = z.object({
   count: z.number().int().nonnegative(),
   harness: z.string().optional(),
   model: z.string().optional(),
-  permissions: ProfileName,
+  permissions: ProfileKey,
   prompt: z.string().optional(),
+  /** One line for the Scrum Master: what this role does on a story. */
+  description: z.string().optional(),
   max_concurrent: z.number().int().positive().optional(),
   agents: z.array(AgentOverride).optional(),
   talks_to_human: z.boolean().optional(),
@@ -43,11 +45,14 @@ export const TeamConfigSchema = z.object({
     stall_minutes: z.number().positive(),
   }),
   concurrency: z.object({ max_parallel_runs: z.number().int().positive() }),
+  // Overrides of built-in profiles, or new profiles that extend one (a built-in or another defined here).
   permission_profiles: z
-    .partialRecord(
-      ProfileName,
+    .record(
+      ProfileKey,
       z.object({
+        extends: ProfileKey.optional(),
         write_paths: z.array(z.string()).optional(),
+        deny_paths: z.array(z.string()).optional(),
         shell: z.enum(["none", "read_only", "build_test"]).optional(),
       }),
     )
@@ -145,18 +150,59 @@ function validHarness(id: string): boolean {
   return KNOWN_HARNESSES.includes(id) || id.startsWith("fake:");
 }
 
+/**
+ * The built-in profiles with the team's overrides, plus the profiles the team defines. A new profile
+ * extends a built-in one or another new one (default: engineer when it writes, auditor when it doesn't)
+ * and takes its fields from it unless it sets them.
+ */
+export function resolveProfiles(cfg: TeamConfig, errors: string[] = []): Record<string, PermissionProfile> {
+  const defs = cfg.permission_profiles ?? {};
+  const out: Record<string, PermissionProfile> = {};
+  const resolving = new Set<string>();
+  const resolve = (name: string): PermissionProfile | undefined => {
+    if (out[name]) return out[name];
+    const d = defs[name];
+    const builtin = builtinProfile(name);
+    if (!d) return builtin;
+    if (resolving.has(name)) {
+      errors.push(`permission_profiles.${name}: extends itself through ${[...resolving].join(" → ")}`);
+      return undefined;
+    }
+    resolving.add(name);
+    const parentName = d.extends ?? (builtin ? undefined : d.write_paths?.length ? "engineer" : "auditor");
+    const parent = parentName === undefined ? builtin : parentName === name ? builtin : resolve(parentName);
+    resolving.delete(name);
+    if (!parent) {
+      errors.push(`permission_profiles.${name}: extends unknown profile "${parentName}"`);
+      return undefined;
+    }
+    const p: PermissionProfile = {
+      name,
+      base: parent.base,
+      writePaths: d.write_paths ?? parent.writePaths,
+      denyPaths: d.deny_paths ?? parent.denyPaths,
+      shell: d.shell ?? parent.shell,
+    };
+    out[name] = p;
+    return p;
+  };
+  for (const name of new Set([...Object.keys(PROFILES), ...Object.keys(defs)])) {
+    const p = resolve(name);
+    if (p) out[name] = p;
+  }
+  return out;
+}
+
 export function resolveTeam(cfg: TeamConfig, repo?: string): Team {
   const errors: string[] = [];
   const agents: Agent[] = [];
   const roleLimits: Record<string, number> = {};
-  const profileFor = (name: ProfileName): PermissionProfile => {
-    const o = cfg.permission_profiles?.[name];
-    const base = PROFILES[name];
-    return { ...base, writePaths: o?.write_paths ?? base.writePaths, shell: o?.shell ?? base.shell };
-  };
+  const profiles = resolveProfiles(cfg, errors);
 
   for (const [role, rc] of Object.entries(cfg.roles)) {
     if (rc.count === 0) continue;
+    if (!profiles[rc.permissions])
+      errors.push(`roles.${role}: unknown permission profile "${rc.permissions}"`);
     const prompt = resolvePrompt(rc.prompt ?? role.replaceAll("_", "-"), repo);
     if (!existsSync(prompt)) errors.push(`roles.${role}: prompt not found: ${prompt}`);
     const listed = rc.agents ?? [];
@@ -174,7 +220,7 @@ export function resolveTeam(cfg: TeamConfig, repo?: string): Team {
         role,
         harness,
         model: o?.model ?? (harness === roleHarness ? roleModel : undefined),
-        profile: profileFor(rc.permissions),
+        profile: profiles[rc.permissions] ?? PROFILES.auditor,
         prompt,
         timeoutSec: cfg.defaults.timeout_minutes * 60,
         stallSec: cfg.defaults.stall_minutes * 60,
@@ -195,6 +241,37 @@ export function resolveTeam(cfg: TeamConfig, repo?: string): Team {
     roleLimits,
     config: cfg,
   };
+}
+
+/** The planning roles: they never implement or review a story. */
+const PLANNERS: string[] = [ROLE.pm, ROLE.tm, ROLE.sm];
+
+export interface RoleSummary {
+  /** The name a story uses: the role key for `roles`, the short name (tester, security) for `needs`. */
+  name: string;
+  description: string;
+}
+
+/**
+ * What the Scrum Master may put in a story: the roles that can implement it (their profile extends
+ * engineer) and the roles that can review it (any other role on the team except full-write engineers).
+ */
+export function teamRoles(team: Team): { implement: RoleSummary[]; review: RoleSummary[] } {
+  const shortName = Object.fromEntries(
+    Object.entries(NEEDS_ALIASES)
+      .filter(([k, v]) => k !== v && !["qa", "security_engineer"].includes(k))
+      .map(([k, v]) => [v, k]),
+  );
+  const implement: RoleSummary[] = [];
+  const review: RoleSummary[] = [];
+  for (const role of new Set(team.agents.map((a) => a.role))) {
+    if (PLANNERS.includes(role)) continue;
+    const profile = team.agents.find((a) => a.role === role)!.profile;
+    const description = team.config.roles[role]?.description ?? role.replaceAll("_", " ");
+    if (canImplement(profile)) implement.push({ name: role, description });
+    if (!profile.writePaths.includes("**")) review.push({ name: shortName[role] ?? role, description });
+  }
+  return { implement, review };
 }
 
 export function loadTeam(repo?: string): Team {

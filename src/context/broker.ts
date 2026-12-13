@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProjectConfig } from "../config/project.ts";
+import type { RoleSummary } from "../config/team.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
 import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
@@ -360,10 +361,17 @@ export class ContextBroker {
     );
   }
 
-  backlogTask(reviewRoles: string[], next?: { nextId: string; followUps: FollowUp[] }): string {
+  backlogTask(
+    roles: { implement: RoleSummary[]; review: RoleSummary[] },
+    next?: { nextId: string; followUps: FollowUp[] },
+  ): string {
+    const list = (rs: RoleSummary[]) => rs.map((r) => `\n  - ${r.name}: ${r.description}`).join("");
     const rules = [
       `- Story estimates must be at most ${this.project.workflow.max_story_points} points.`,
-      `- Review roles available for \`needs\`: ${reviewRoles.length ? reviewRoles.join(", ") : "none (leave needs empty)"}.`,
+      `- Roles that can implement a story (\`roles\`, first entry; default engineer):${list(roles.implement)}`,
+      roles.review.length
+        ? `- Review roles available for \`needs\`:${list(roles.review)}`
+        : "- Review roles available for `needs`: none (leave needs empty).",
     ];
     if (!next)
       return join2([

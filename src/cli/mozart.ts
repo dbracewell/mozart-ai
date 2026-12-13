@@ -26,10 +26,9 @@ import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { loadProjectConfig } from "../config/project.ts";
 import { checkRemote } from "../git/providers/index.ts";
-import { PROFILES } from "../harness/profiles.ts";
+import { builtinProfile } from "../harness/profiles.ts";
 import { getAdapter, probeAll } from "../harness/registry.ts";
 import { runAgent } from "../harness/run.ts";
-import type { ProfileName } from "../harness/types.ts";
 import { rolePrompt } from "../roles.ts";
 
 const program = new Command().name("mozart").description("Conducts a team of AI agents through the SDLC");
@@ -119,13 +118,13 @@ program
   .requiredOption("--harness <id>", "claude-code | agy | fake:<scenario.json>")
   .requiredOption("--prompt <text>", "task prompt")
   .option("--cwd <dir>", "working directory", ".")
-  .option("--profile <name>", "planner | engineer | reviewer", "engineer")
+  .option("--profile <name>", "planner | engineer | reviewer | auditor | writer | devops", "engineer")
   .option("--model <model>")
   .option("--timeout <sec>", "hard timeout", "600")
   .option("--budget <usd>", "budget stop (harnesses that report cost)")
   .option("--transcript <file>", "append raw harness output here")
   .action(async (o) => {
-    const profile = PROFILES[o.profile as ProfileName];
+    const profile = builtinProfile(o.profile);
     if (!profile) throw new Error(`unknown profile ${o.profile}`);
     const out = await runAgent(
       getAdapter(o.harness),

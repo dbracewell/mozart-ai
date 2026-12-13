@@ -44,6 +44,8 @@ export interface StoryCard {
   depends_on: string[];
   needs: string[];
   areas: string[];
+  /** The implementing role, when it is not the engineer. */
+  role?: string;
   assignee?: string;
   active?: { run: string; kind: string; agent: string };
   awaiting_human: boolean;

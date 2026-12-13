@@ -2,7 +2,14 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { allowedCommands, parseProjectConfig } from "../../src/config/project.ts";
-import { deepMerge, loadTeam, loadTeamConfig, resolveTeam, TeamError } from "../../src/config/team.ts";
+import {
+  deepMerge,
+  loadTeam,
+  loadTeamConfig,
+  resolveTeam,
+  teamRoles,
+  TeamError,
+} from "../../src/config/team.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function withTeam(yaml: string): string {
@@ -125,5 +132,74 @@ describe("budgets per run kind", () => {
     });
     expect(c.budget.per_kind).toEqual({ review: 0.5 });
     expect(c.budget.per_run_usd).toBe(1);
+  });
+});
+
+describe("permission profiles and optional roles", () => {
+  it("defines profiles that extend built-in or other new ones", () => {
+    const team = loadTeam(
+      withTeam(`
+permission_profiles:
+  frontend: { extends: engineer, write_paths: ["web/**"] }
+  frontend_ro: { extends: frontend, shell: read_only }
+  notes: { write_paths: ["notes/**"] }
+  reviewer: { write_paths: ["spec/**"] }
+roles:
+  engineer: { count: 1, permissions: frontend }
+  architect: { count: 1, permissions: frontend_ro }
+  tester: { count: 1, permissions: reviewer }
+`),
+    );
+    const profile = (role: string) => team.agents.find((a) => a.role === role)!.profile;
+    expect(profile("engineer")).toEqual({
+      name: "frontend",
+      base: "engineer",
+      writePaths: ["web/**"],
+      denyPaths: [".mozart/**"],
+      shell: "build_test",
+    });
+    expect(profile("architect")).toMatchObject({ name: "frontend_ro", base: "engineer", shell: "read_only" });
+    expect(profile("tester")).toMatchObject({ name: "reviewer", base: "reviewer", writePaths: ["spec/**"] });
+  });
+
+  it("reports unknown profiles and cycles", () => {
+    const repo = withTeam(`
+permission_profiles:
+  a: { extends: b }
+  b: { extends: a }
+  c: { extends: nothing }
+roles:
+  tester: { count: 1, permissions: a }
+  architect: { count: 1, permissions: missing }
+`);
+    expect(() => loadTeam(repo)).toThrow(/extends itself/);
+    expect(() => loadTeam(repo)).toThrow(/extends unknown profile "nothing"/);
+    expect(() => loadTeam(repo)).toThrow(/roles.architect: unknown permission profile "missing"/);
+  });
+
+  it("ships optional roles off, with prompts, and tells the SM who implements and who reviews", () => {
+    const off = loadTeam(tempDir());
+    expect(off.agents.some((a) => ["architect", "tech_writer", "devops"].includes(a.role))).toBe(false);
+    const on = loadTeam(
+      withTeam(`
+roles:
+  architect: { count: 1 }
+  tech_writer: { count: 1 }
+  devops: { count: 1 }
+`),
+    );
+    const roles = teamRoles(on);
+    expect(roles.implement.map((r) => r.name)).toEqual(["engineer", "tech_writer", "devops"]);
+    expect(roles.review.map((r) => r.name)).toEqual([
+      "tester",
+      "security",
+      "architect",
+      "tech_writer",
+      "devops",
+    ]);
+    expect(roles.implement.find((r) => r.name === "tech_writer")!.description).toMatch(
+      /documentation stories/,
+    );
+    expect(on.agents.find((a) => a.role === "devops")!.profile.writePaths).toContain(".github/**");
   });
 });

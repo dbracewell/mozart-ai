@@ -23,7 +23,8 @@ acceptance_criteria:
 estimate: 2              # story points, 1-5; split anything bigger
 depends_on: []           # story ids that must be merged first
 areas: [src/store/, test/store/]   # path prefixes this story will touch
-needs: [tester]          # reviews: tester, security (for auth, input handling, secrets, files)
+needs: [tester]          # reviews by the roles your task lists: tester; security for auth, input, secrets, files
+roles: [engineer]        # who implements it: engineer, or another implementing role your task lists
 risk: low                # low | medium | high
 accepted_risks: []       # story ids whose areas overlap with this one, accepted without ordering
 ```
@@ -44,6 +45,11 @@ Rules for a good backlog:
 - Cite the design sections each story implements in its description (`§8.3`): engineers get those
   sections in full, and only an outline of the rest of a long design.
 - Add `needs: [tester]` to every story with behaviour to verify; add `security` where it applies.
+- Give a story to the role that fits it: an engineer by default; a documentation story to the
+  tech writer, a CI or container story to devops, when your task lists those roles. A story's
+  implementer can only write the files its role allows, so keep code and docs in separate stories
+  when they go to different roles. Ask another listed role to review where it applies (an
+  architect for changes to module boundaries, the tech writer for user-facing changes).
 
 If Mozart sends back validation errors, fix exactly those files and reply again.
 

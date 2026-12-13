@@ -11,9 +11,16 @@ defaults:
 concurrency:
   max_parallel_runs: 4
 
-# Overrides for the built-in permission profiles (src/harness/profiles.ts), if needed:
+# Built-in permission profiles (src/harness/profiles.ts): planner, engineer, reviewer, auditor, writer
+# (docs and Markdown) and devops (CI, build and container files). Override one, or define a new one
+# that extends another:
 # permission_profiles:
 #   reviewer: { write_paths: ["test/**", "spec/**"] }
+#   frontend: { extends: engineer, write_paths: ["web/**", "test/web/**"] }
+#
+# A role is a key, a count, a profile and a prompt (prompts/<role-with-dashes>.md, or a path in the
+# project). A role whose profile extends engineer can implement stories; any role other than the
+# planners and the engineers can review them. The description is what the Scrum Master is told.
 
 roles:
   program_manager:
@@ -37,18 +44,38 @@ roles:
     model: sonnet
     permissions: engineer
     max_concurrent: 3
+    description: implements code stories
 
   # Reviewers run on a different harness than the engineers, so they don't share blind spots.
   tester:
     count: 1
     harness: agy
     permissions: reviewer
+    description: tests the change against the acceptance criteria and adds tests
 
   security_engineer:
     count: 1
     harness: agy
     permissions: auditor # changes nothing, so it reviews beside the tester
+    description: reviews for security (auth, input handling, secrets, files, dependencies)
 
+  # Optional roles: set a count in .mozart/team.yaml to turn one on.
   code_reviewer:
     count: 0
     permissions: reviewer
+    description: reviews code quality and tests
+
+  architect:
+    count: 0
+    permissions: auditor
+    description: reviews changes to module boundaries, interfaces or the data model against the design
+
+  tech_writer:
+    count: 0
+    permissions: writer
+    description: implements documentation stories (user guides, READMEs); reviews user-facing docs
+
+  devops:
+    count: 0
+    permissions: devops
+    description: implements CI, build and container stories; reviews changes to them

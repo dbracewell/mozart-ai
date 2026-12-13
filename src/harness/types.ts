@@ -1,10 +1,14 @@
 // Harness adapter contract (docs/05-harness-adapters.md).
 import type { AgentResult } from "../result/schema.ts";
 
+/** The four kinds of profile adapters map to harness flags; every profile extends one of them. */
 export type ProfileName = "planner" | "engineer" | "reviewer" | "auditor";
 
 export interface PermissionProfile {
-  name: ProfileName;
+  /** The profile's name: a built-in one or one defined in team.yaml. */
+  name: string;
+  /** The built-in kind it extends (itself for the four kinds): what the adapters' flags follow. */
+  base: ProfileName;
   /** Globs (relative to cwd) the agent may write. Enforced after the run by diffing the worktree. */
   writePaths: string[];
   /** Globs never writable even if writePaths match (e.g. the ledger, for engineers). */

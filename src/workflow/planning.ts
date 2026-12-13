@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { projectConfigPath, renderProjectConfig } from "../config/project.ts";
-import { firstAgent, ROLE, type Team } from "../config/team.ts";
+import { firstAgent, ROLE, teamRoles, type Team } from "../config/team.ts";
 import { ContextBroker } from "../context/broker.ts";
 import { atomicWrite, LAYOUT } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
@@ -55,15 +55,6 @@ export function adoptDesignCommands(rt: Runtime): string[] {
   }
   if (adopted.length) atomicWrite(projectConfigPath(rt.ledger.repo), renderProjectConfig(rt.project));
   return adopted.length ? [`project commands set from the design: ${adopted.join("; ")}`] : [];
-}
-
-function reviewRoles(team: Team): string[] {
-  const names: Record<string, string> = {
-    [ROLE.tester]: "tester",
-    [ROLE.security]: "security",
-    [ROLE.reviewer]: "reviewer",
-  };
-  return [...new Set(team.agents.map((a) => names[a.role]).filter((x): x is string => !!x))];
 }
 
 async function design(
@@ -198,7 +189,7 @@ export async function planProject(rt: Runtime, team: Team, opts: PlanOptions = {
   if (!st.planReady || opts.redo) {
     clearDir(ledger.path(LAYOUT.stories));
     clearDir(ledger.path(LAYOUT.sprints));
-    const { check, error } = await backlog(rt, team, broker, log, broker.backlogTask(reviewRoles(team)));
+    const { check, error } = await backlog(rt, team, broker, log, broker.backlogTask(teamRoles(team)));
     if (error) return invalidBacklog(error, check, warnings);
     return finishPlan(rt, team, check, warnings);
   }
@@ -294,7 +285,7 @@ async function planNext(
   };
   const followUps = ledger.followUps().filter((u) => u.status === "open");
   const n = Math.max(0, ...before.map((id) => Number(id.slice(2)))) + 1;
-  const prompt = broker.backlogTask(reviewRoles(team), {
+  const prompt = broker.backlogTask(teamRoles(team), {
     nextId: `S-${String(n).padStart(3, "0")}`,
     followUps,
   });

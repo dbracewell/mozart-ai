@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import type { z } from "zod";
 import type { ProjectConfig } from "../config/project.ts";
-import { NEEDS_ALIASES, type Team } from "../config/team.ts";
+import { NEEDS_ALIASES, teamRoles, type Team } from "../config/team.ts";
 import { storyBranch } from "../git/worktree.ts";
 import { byNaturalId, LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import {
@@ -75,6 +75,7 @@ export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team)
 
   const epicIds = new Set(epics.map((e) => e.id));
   const roles = new Set(team.agents.map((a) => a.role));
+  const implementers = new Set(teamRoles(team).implement.map((r) => r.name));
   const max = project.workflow.max_story_points;
   for (const { file, value: s } of storyFiles) {
     const where = `backlog/stories/${file}`;
@@ -89,6 +90,10 @@ export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team)
     }
     if (!s.roles.every((r) => roles.has(r)))
       errors.push(`${where}: roles ${s.roles.join(", ")} are not on the team`);
+    else if (s.roles[0] && !implementers.has(s.roles[0]))
+      errors.push(
+        `${where}: roles[0] is ${s.roles[0]}, which cannot implement a story: use one of ${[...implementers].join(", ")}`,
+      );
   }
 
   const graph = analyzeGraph(stories);

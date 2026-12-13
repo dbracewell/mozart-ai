@@ -2,11 +2,12 @@
 import { rmSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
 import { changedPaths, git, gitTry } from "../git/git.ts";
-import type { PermissionProfile, ProfileName } from "./types.ts";
+import type { PermissionProfile } from "./types.ts";
 
-export const PROFILES: Record<ProfileName, PermissionProfile> = {
+export const PROFILES = {
   planner: {
     name: "planner",
+    base: "planner",
     writePaths: [
       ".mozart/product/**",
       ".mozart/design/**",
@@ -16,16 +17,62 @@ export const PROFILES: Record<ProfileName, PermissionProfile> = {
     ],
     shell: "read_only",
   },
-  engineer: { name: "engineer", writePaths: ["**"], denyPaths: [".mozart/**"], shell: "build_test" },
+  engineer: {
+    name: "engineer",
+    base: "engineer",
+    writePaths: ["**"],
+    denyPaths: [".mozart/**"],
+    shell: "build_test",
+  },
   reviewer: {
     name: "reviewer",
+    base: "reviewer",
     writePaths: ["test/**", "tests/**", "**/*.test.*", "**/*_test.*", "**/test_*.py", "spec/**"],
     denyPaths: [".mozart/**"],
     shell: "build_test",
   },
   /** A reviewer that changes nothing (security). Mozart runs it in its own detached worktree. */
-  auditor: { name: "auditor", writePaths: [], shell: "build_test" },
-};
+  auditor: { name: "auditor", base: "auditor", writePaths: [], shell: "build_test" },
+  /** Documentation (the Tech Writer): docs and Markdown anywhere outside the ledger. */
+  writer: {
+    name: "writer",
+    base: "engineer",
+    writePaths: ["docs/**", "**/*.md", "**/*.mdx", "README*", "CHANGELOG*", "LICENSE*"],
+    denyPaths: [".mozart/**"],
+    shell: "build_test",
+  },
+  /** CI, build and container files (DevOps). */
+  devops: {
+    name: "devops",
+    base: "engineer",
+    writePaths: [
+      ".github/**",
+      ".gitlab-ci.yml",
+      ".gitea/**",
+      "**/Dockerfile*",
+      "**/.dockerignore",
+      "**/docker-compose*.y*ml",
+      "**/compose*.y*ml",
+      "scripts/**",
+      "Makefile",
+      "package.json",
+      "package-lock.json",
+      "**/*.md",
+    ],
+    denyPaths: [".mozart/**"],
+    shell: "build_test",
+  },
+} satisfies Record<string, PermissionProfile>;
+
+/** A built-in profile by name. */
+export function builtinProfile(name: string): PermissionProfile | undefined {
+  return Object.hasOwn(PROFILES, name) ? (PROFILES as Record<string, PermissionProfile>)[name] : undefined;
+}
+
+/** Can agents with this profile implement a story (write code outside the ledger)? */
+export function canImplement(p: PermissionProfile): boolean {
+  return p.base === "engineer" && p.writePaths.length > 0;
+}
 
 // path.matchesGlob never lets `*` or `**` match a segment that starts with a dot, so `**` would
 // not cover `.gitignore`. Mark leading dots in both the path and the glob so they match like any

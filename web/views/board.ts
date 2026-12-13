@@ -1,7 +1,7 @@
 // Kanban board for a sprint.
 import { useState } from "preact/hooks";
 import { boardColumns } from "../lib/board.ts";
-import { ago, usd } from "../lib/format.ts";
+import { ago, roleLabel, usd } from "../lib/format.ts";
 import type { StoryCard } from "../lib/types.ts";
 import { useStore } from "../store.ts";
 import { html, PrPill, StatusPill } from "../ui.ts";
@@ -16,6 +16,7 @@ function Card({ s, critical }: { s: StoryCard; critical: boolean }) {
       <${StatusPill} status=${s.status} />
       ${critical ? html`<span class="tag crit" title="on the critical path">critical</span>` : null}
       ${s.pr ? html`<${PrPill} pr=${s.pr} />` : null}
+      ${s.role ? html`<span class="tag" title="implemented by">${roleLabel(s.role)}</span>` : null}
     </div>
     <div class="sc-foot">
       <span>${s.active ? html`<b>${s.active.agent}</b> · ${s.active.kind}` : (s.assignee ?? "")}</span>

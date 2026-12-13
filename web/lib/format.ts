@@ -103,6 +103,9 @@ export const ROLE_LABEL: Record<string, string> = {
   tester: "Tester",
   security_engineer: "Security Engineer",
   code_reviewer: "Code Reviewer",
+  tech_writer: "Tech Writer",
+  devops: "DevOps",
+  architect: "Architect",
 };
 
 export function roleLabel(role: string): string {

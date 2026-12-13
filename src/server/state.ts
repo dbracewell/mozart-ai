@@ -39,6 +39,8 @@ export interface StoryCard {
   depends_on: string[];
   needs: string[];
   areas: string[];
+  /** The implementing role, when it is not the engineer. */
+  role?: string;
   assignee?: string;
   active?: Story["active"];
   awaiting_human: boolean;
@@ -176,6 +178,7 @@ export function buildState(
       depends_on: s.depends_on,
       needs: s.needs,
       areas: s.areas,
+      role: s.roles[0] && s.roles[0] !== "engineer" ? s.roles[0] : undefined,
       assignee: s.assignee,
       active:
         s.active ??

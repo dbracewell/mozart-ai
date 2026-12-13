@@ -106,6 +106,46 @@ describe("planning", () => {
     expect(p.ledger.storyIds()).toEqual(["S-001", "S-002"]);
   });
 
+  it("tells the SM which roles implement and review, and refuses a story for a role that cannot write", async () => {
+    const bad: FakeTurn = {
+      when: "Role: Scrum Master",
+      once: true,
+      steps: [
+        write(".mozart/backlog/stories/S-001.yaml", storyYaml("S-001", "roles: [tester]\n")),
+        write(
+          ".mozart/backlog/stories/S-002.yaml",
+          storyYaml("S-002", "roles: [tech_writer]\nneeds: [architect]\n"),
+        ),
+      ],
+      final: RESULT_DONE(),
+    };
+    const fixed: FakeTurn = {
+      when: "found these problems",
+      steps: [write(".mozart/backlog/stories/S-001.yaml", storyYaml("S-001"))],
+      final: RESULT_DONE(),
+    };
+    const p = await fakeProject(
+      { turns: [TM_TURN, fixed, bad] },
+      { team: "  tech_writer: { count: 1 }\n  architect: { count: 1 }\n" },
+    );
+    approvedFeatures(p);
+    const res = await planProject(p.rt, p.team);
+    expect(res.status).toBe("planned");
+    const invalid = JSON.stringify(p.ledger.events().find((e) => e.type === "backlog.invalid")!.data);
+    expect(invalid).toMatch(
+      /roles\[0\] is tester, which cannot implement a story: use one of engineer, tech_writer/,
+    );
+    expect(p.ledger.readStory("S-002")).toMatchObject({ roles: ["tech_writer"], needs: ["architect"] });
+    const sm = p.ledger.runs().find((r) => r.kind === "backlog")!;
+    const prompt = readFileSync(join(p.ledger.path(`runs/${sm.id}`), "prompt.md"), "utf8");
+    expect(prompt).toMatch(
+      /Roles that can implement a story[^\n]*\n {2}- engineer: implements code stories\n {2}- tech_writer: implements documentation stories/,
+    );
+    expect(prompt).toMatch(
+      /Review roles available for `needs`:[^]*- architect: reviews changes to module boundaries/,
+    );
+  });
+
   it("gives up after the repair rounds and flags unaccepted overlaps", async () => {
     const overlapping: FakeTurn = {
       when: "Role: Scrum Master|found these problems",
