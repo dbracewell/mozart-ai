@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { runPmChat } from "../chat/pm-chat.ts";
@@ -11,6 +12,7 @@ import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
 import { computeMetrics } from "../report/metrics.ts";
 import { writeReport } from "../report/report.ts";
 import { renderBoard, renderStatus, statusView } from "../report/views.ts";
+import { forwardToServe, Serve } from "../server/serve.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/human.ts";
@@ -171,6 +173,7 @@ program
   .action(async (gate: string, o: { cwd: string }) => {
     if (!["features", "design", "sprint"].includes(gate)) throw new Error(`unknown gate "${gate}"`);
     const { ledger, project } = await loadContext(resolve(o.cwd));
+    if (await served(ledger, "approve", { gate })) return;
     console.log(approve(ledger, project, gate as GateName));
   });
 
@@ -186,6 +189,10 @@ program
     const repo = resolve(o.cwd);
     if (o.redo && o.redo !== "design" && o.redo !== "backlog")
       throw new Error(`--redo takes design or backlog`);
+    if (!o.show && !o.check && !o.redo) {
+      const fwd = await forwardToServe(new Ledger(repo), "plan", { next: !!o.next });
+      if (fwd !== undefined) return console.log(fwd);
+    }
     const ctx = await loadContext(repo, { probe: !o.show && !o.check, onEvent: progress });
     if (o.show) {
       const sprint = ctx.ledger.currentSprint();
@@ -252,6 +259,7 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, answer: string, o: { cwd: string }) => {
     const { ledger } = await loadContext(resolve(o.cwd));
+    if (await served(ledger, "answer", { story: id, answer })) return;
     withLock(ledger, "answer", () => console.log(answerStory(ledger, id, answer)));
   });
 
@@ -263,6 +271,7 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, o: { cwd: string; note?: string }) => {
     const { ledger } = await loadContext(resolve(o.cwd));
+    if (await served(ledger, "retry", { story: id, note: o.note })) return;
     ledger.acquireLock("retry");
     try {
       console.log(await retryStory(ledger, id, o.note));
@@ -278,6 +287,7 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, o: { cwd: string }) => {
     const { ledger, project } = await loadContext(resolve(o.cwd));
+    if (await served(ledger, "cancel", { story: id })) return;
     ledger.acquireLock("cancel");
     try {
       console.log(await cancelStory(ledger, project, id));
@@ -341,6 +351,7 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, commands: string[], o: { cwd: string }) => {
     const { ledger, project } = await loadContext(resolve(o.cwd));
+    if (await served(ledger, "allow", { story: id, commands })) return;
     withLock(ledger, "allow", () => console.log(allowStory(ledger, project, id, commands)));
   });
 
@@ -364,6 +375,48 @@ program
       if (o.all || u.status === "open")
         console.log(`${u.id.padEnd(6)} ${u.status.padEnd(9)} ${u.story} ${u.source}: ${u.text}`);
   });
+
+program
+  .command("serve")
+  .description("serve the dashboard and run the sprint whenever there is work (Ctrl-C stops)")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--port <n>", "port on 127.0.0.1 (0 picks a free one)", "4600")
+  .option("--open", "open the dashboard in the browser")
+  .option("--read-only", "watch a project another mozart (e.g. `mozart run`) is driving")
+  .action(async (o: { cwd: string; port: string; open?: boolean; readOnly?: boolean }) => {
+    const ctx = await loadContext(resolve(o.cwd), { probe: !o.readOnly, onEvent: progress });
+    const stamp = () => new Date().toLocaleTimeString();
+    const serve = new Serve(ctx.rt, ctx.team, {
+      port: Number(o.port),
+      readOnly: o.readOnly,
+      log: (l) => console.log(`[${stamp()}] ${l}`),
+    });
+    const url = await serve.start();
+    console.log(`Mozart dashboard: ${url}${o.readOnly ? " (read-only)" : ""}`);
+    if (o.open) openInBrowser(url);
+    let stopping = false;
+    process.on("SIGINT", () => {
+      if (stopping) process.exit(130);
+      stopping = true;
+      console.log("\nStopping (Ctrl-C again to force)...");
+      void serve.close().then(() => process.exit(0));
+    });
+  });
+
+function openInBrowser(url: string): void {
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+  spawn(cmd, [url], { stdio: "ignore", detached: true })
+    .on("error", () => {})
+    .unref();
+}
+
+/** If a `mozart serve` holds the project, send it the command and print its reply. */
+async function served(ledger: Ledger, command: string, body: Record<string, unknown>): Promise<boolean> {
+  const fwd = await forwardToServe(ledger, command, body);
+  if (fwd === undefined) return false;
+  console.log(fwd);
+  return true;
+}
 
 function withLock(ledger: Ledger, command: string, fn: () => void): void {
   ledger.acquireLock(command);

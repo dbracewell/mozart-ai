@@ -14,6 +14,7 @@ import type { Story, StoryNote } from "../ledger/schemas.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
+import { needsYou } from "./needs-you.ts";
 import { runRetro } from "./retro.ts";
 import { TERMINAL, transition } from "./story-machine.ts";
 
@@ -82,6 +83,20 @@ export class Engine {
   }
 
   /** Graceful stop: cancels running agents; their stories go back to where they were. */
+  private poke: () => void = () => {};
+
+  /**
+   * Re-reads stories a human command changed (answer, retry, cancel, allow) while the engine runs,
+   * and schedules again. Stories with a task in flight are left alone (commands refuse those).
+   */
+  refresh(ids: string[]): void {
+    for (const id of ids) {
+      if (!this.stories.has(id) || this.tasks.has(id)) continue;
+      this.stories.set(id, this.ledger.readStory(id));
+    }
+    this.poke();
+  }
+
   stop(): void {
     if (this.stopping) return;
     this.stopping = true;
@@ -127,7 +142,7 @@ export class Engine {
         }
         break;
       }
-      await Promise.race(this.tasks.values());
+      await Promise.race([...this.tasks.values(), new Promise<void>((r) => (this.poke = r))]);
     }
 
     const all = [...this.stories.values()];
@@ -815,27 +830,4 @@ function safeStories(rt: Runtime): Story[] {
   }
 }
 
-/** What only the human can unblock. */
-export function needsYou(stories: Story[]): string[] {
-  const out: string[] = [];
-  const byId = new Map(stories.map((s) => [s.id, s]));
-  for (const s of stories) {
-    if (s.status === "blocked" && s.awaiting_human && s.escalation === "permission")
-      out.push(
-        `${s.id} needs permission to run ${s.permission_requests.map((c) => `\`${c}\``).join(", ")}  →  mozart allow ${s.id}`,
-      );
-    else if (s.status === "blocked" && s.awaiting_human)
-      out.push(`${s.id} asks: ${s.questions.join(" / ")}  →  mozart answer ${s.id} "..."`);
-    if (s.status === "escalated") {
-      const why = [...s.history].reverse().find((h) => h.to === "escalated")?.reason ?? "escalated";
-      out.push(`${s.id} is escalated (${why})  →  mozart retry ${s.id} | mozart cancel ${s.id}`);
-    }
-    if (s.status === "ready") {
-      const stuck = s.depends_on.filter((d) =>
-        ["cancelled", "escalated"].includes(byId.get(d)?.status ?? ""),
-      );
-      if (stuck.length) out.push(`${s.id} waits on ${stuck.join(", ")} (escalated or cancelled)`);
-    }
-  }
-  return out;
-}
+export { needsYou } from "./needs-you.ts";

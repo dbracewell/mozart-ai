@@ -1,0 +1,386 @@
+// `mozart serve`: one long-running process per project that serves the dashboard and runs the engine
+// whenever there is work (docs/02-architecture.md, "Runtime model"). Human actions arrive as HTTP
+// commands (from the dashboard, or forwarded by the CLI) and call the same functions as the CLI.
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Team } from "../config/team.ts";
+import { LedgerError, type Ledger } from "../ledger/ledger.ts";
+import { Engine } from "../workflow/engine.ts";
+import { approve, GateError, type GateName } from "../workflow/gates.ts";
+import { allowStory, answerStory, cancelStory, HumanCommandError, retryStory } from "../workflow/human.ts";
+import { planProject } from "../workflow/planning.ts";
+import type { Runtime } from "../workflow/runner.ts";
+import {
+  buildState,
+  listDocs,
+  readDoc,
+  runDetail,
+  storyDetail,
+  type EngineState,
+  type ServeStatus,
+} from "./state.ts";
+import { indexHtml, staticFile } from "./static.ts";
+import { StreamHub } from "./stream.ts";
+
+export interface ServeOptions {
+  port?: number;
+  /** Watch a ledger another process (e.g. `mozart run`) is driving: no engine, no commands. */
+  readOnly?: boolean;
+  /** Run the engine loop (default true; tests may turn it off). */
+  engine?: boolean;
+  log?: (line: string) => void;
+  pollMs?: number;
+}
+
+export class CommandError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type Handler = (body: Record<string, unknown>) => Promise<string> | string;
+
+const str = (v: unknown, name: string): string => {
+  if (typeof v !== "string" || !v.trim()) throw new CommandError(`${name} is required`);
+  return v.trim();
+};
+const strs = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
+
+export class Serve {
+  readonly rt: Runtime;
+  readonly team: Team;
+  readonly token = randomBytes(16).toString("hex");
+  readonly hub: StreamHub;
+  private readonly opts: ServeOptions;
+  private readonly log: (line: string) => void;
+  private server: Server | undefined;
+  private engine: Engine | undefined;
+  private paused = false;
+  private closing = false;
+  private planning = false;
+  /** A command changed something since the engine last started. */
+  private dirty = false;
+  private loopDone: Promise<void> | undefined;
+  private wakeUp: () => void = () => {};
+  private state: EngineState = "idle";
+  private message: string | undefined;
+  port = 0;
+
+  constructor(rt: Runtime, team: Team, opts: ServeOptions = {}) {
+    this.rt = rt;
+    this.team = team;
+    this.opts = opts;
+    this.log = opts.log ?? (() => {});
+    this.hub = new StreamHub(rt.ledger);
+    if (opts.readOnly) this.state = "read_only";
+  }
+
+  get ledger(): Ledger {
+    return this.rt.ledger;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.port}/`;
+  }
+
+  status(): ServeStatus {
+    return {
+      mode: this.opts.readOnly ? "read_only" : "serve",
+      engine: this.state,
+      message: this.message,
+      planning: this.planning,
+    };
+  }
+
+  private setState(state: EngineState, message?: string): void {
+    this.state = state;
+    if (message !== undefined) this.message = message;
+    this.hub.sendServe(this.status());
+  }
+
+  async start(): Promise<string> {
+    if (!this.opts.readOnly) {
+      const owner = this.ledger.lockOwner();
+      if (owner && owner.pid !== process.pid)
+        throw new LedgerError(
+          `another mozart (${owner.command}, pid ${owner.pid}) holds this project: stop it, or use \`mozart serve --read-only\` to watch it`,
+        );
+    }
+    this.server = createServer((req, res) => void this.handle(req, res));
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once("error", reject);
+      this.server!.listen(this.opts.port ?? 0, "127.0.0.1", () => resolve());
+    });
+    this.port = (this.server.address() as AddressInfo).port;
+    if (!this.opts.readOnly) this.ledger.acquireLock("serve", { port: this.port, token: this.token });
+    this.hub.start(this.opts.pollMs);
+    if (!this.opts.readOnly && this.opts.engine !== false) this.loopDone = this.loop();
+    return this.url;
+  }
+
+  /** Stops the engine (running agents are cancelled and their stories put back), then the server. */
+  async close(): Promise<void> {
+    this.closing = true;
+    this.engine?.stop();
+    this.wakeUp();
+    await this.loopDone;
+    this.hub.stop();
+    await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+    this.server?.closeAllConnections();
+    if (!this.opts.readOnly) this.ledger.releaseLock();
+  }
+
+  /** Waits for a reason to run the engine again: a command, a resume, or closing. */
+  private wake(): Promise<void> {
+    return new Promise((r) => (this.wakeUp = r));
+  }
+
+  private async loop(): Promise<void> {
+    while (!this.closing) {
+      if (this.paused || this.planning) {
+        await this.wake();
+        continue;
+      }
+      this.dirty = false;
+      const engine = new Engine(this.rt, this.team, { log: (l) => this.log(l) });
+      this.engine = engine;
+      this.setState("running");
+      let message: string;
+      try {
+        const res = await engine.run();
+        message = res.message;
+      } catch (e) {
+        message = `The engine stopped on an error: ${(e as Error).message}`;
+        this.log(message);
+      }
+      this.engine = undefined;
+      if (this.closing) break;
+      if (this.dirty && !this.paused) continue; // a command arrived while the engine was finishing
+      const waiting = this.wake();
+      this.setState(this.paused ? "paused" : "idle", message);
+      await waiting;
+    }
+  }
+
+  /** After a human command: let a running engine pick it up now, or start it. */
+  private changed(stories: string[] = []): void {
+    this.dirty = true;
+    if (this.engine) this.engine.refresh(stories);
+    else this.wakeUp();
+  }
+
+  // ---- commands ----
+
+  readonly commands: Record<string, Handler> = {
+    approve: (b) => {
+      const gate = str(b.gate, "gate");
+      if (!["features", "design", "sprint"].includes(gate)) throw new CommandError(`unknown gate ${gate}`);
+      const msg = approve(this.ledger, this.rt.project, gate as GateName);
+      this.changed();
+      return msg;
+    },
+    answer: (b) => {
+      const id = str(b.story, "story");
+      const msg = answerStory(this.ledger, id, str(b.answer, "answer"));
+      this.changed([id]);
+      return msg;
+    },
+    allow: (b) => {
+      const id = str(b.story, "story");
+      const msg = allowStory(this.ledger, this.rt.project, id, strs(b.commands));
+      this.changed([id]);
+      return msg;
+    },
+    retry: async (b) => {
+      const id = str(b.story, "story");
+      const msg = await retryStory(this.ledger, id, typeof b.note === "string" ? b.note : undefined);
+      this.changed([id]);
+      return msg;
+    },
+    cancel: async (b) => {
+      const id = str(b.story, "story");
+      const msg = await cancelStory(this.ledger, this.rt.project, id);
+      this.changed([id]);
+      return msg;
+    },
+    pause: () => {
+      this.paused = true;
+      if (this.engine) {
+        this.setState("stopping");
+        this.engine.stop();
+        return "Pausing: running agents are cancelled and their stories go back to where they were.";
+      }
+      this.setState("paused");
+      return "Paused.";
+    },
+    resume: () => {
+      this.paused = false;
+      this.wakeUp();
+      return "Resumed.";
+    },
+    plan: (b) => {
+      if (this.engine) throw new CommandError("the sprint is running: pause it before planning", 409);
+      if (this.planning) throw new CommandError("planning is already running", 409);
+      this.planning = true;
+      this.setState("planning", "Planning...");
+      void planProject(this.rt, this.team, { next: b.next === true, log: (l) => this.log(l) })
+        .then(
+          (res) =>
+            [
+              res.status === "failed" ? "Planning failed." : "",
+              ...res.warnings.map((w) => `warning: ${w}`),
+              res.message,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          (e: unknown) => `Planning failed: ${(e as Error).message}`,
+        )
+        .then((message) => {
+          this.planning = false;
+          this.setState(this.paused ? "paused" : "idle", message);
+          this.wakeUp();
+        });
+      return "Planning started: the Tech Manager and Scrum Master are at work (see the dashboard).";
+    },
+    learnings: (b) => {
+      const acc = strs(b.accept);
+      const rej = strs(b.reject);
+      if (acc.length) this.ledger.setLearningStatus(acc, "accepted", { reason: "accepted by the human" });
+      if (rej.length) this.ledger.setLearningStatus(rej, "rejected", { reason: "rejected by the human" });
+      return `Accepted ${acc.length}, rejected ${rej.length}.`;
+    },
+    "follow-ups": (b) => {
+      const ids = strs(b.dismiss);
+      return `Dismissed ${this.ledger.setFollowUpStatus(ids, "dismissed").length}.`;
+    },
+  };
+
+  // ---- HTTP ----
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      // Only this machine, and only under our own host name (guards against DNS rebinding).
+      const host = req.headers.host ?? "";
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return send(res, 403, { error: "bad host" });
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const path = url.pathname;
+      if (req.method === "POST") return await this.post(req, res, path);
+      if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
+
+      if (path === "/" || path === "/index.html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        return void res.end(indexHtml(this.opts.readOnly ? "" : this.token, !!this.opts.readOnly));
+      }
+      if (path === "/api/stream") return this.hub.add(res);
+      if (path === "/api/state")
+        return send(res, 200, buildState(this.ledger, this.rt.project, this.team, this.status()));
+      let m = path.match(/^\/api\/stories\/(S-\d+)$/);
+      if (m) return send(res, 200, await storyDetail(this.ledger, this.rt.project, m[1]!));
+      m = path.match(/^\/api\/runs\/(R-\d{6})$/);
+      if (m) {
+        const d = runDetail(this.ledger, m[1]!);
+        return d ? send(res, 200, d) : send(res, 404, { error: "no such run" });
+      }
+      if (path === "/api/runs") return send(res, 200, this.ledger.runs().slice(-200));
+      if (path === "/api/events") {
+        const since = Number(url.searchParams.get("since") ?? 0);
+        const limit = Math.min(1000, Number(url.searchParams.get("limit") ?? 300));
+        return send(
+          res,
+          200,
+          this.ledger
+            .events()
+            .filter((e) => e.seq > since)
+            .slice(-limit),
+        );
+      }
+      if (path === "/api/docs") return send(res, 200, listDocs(this.ledger));
+      if (path.startsWith("/api/docs/")) {
+        const text = readDoc(this.ledger, decodeURIComponent(path.slice("/api/docs/".length)));
+        return text === undefined ? send(res, 404, { error: "no such document" }) : send(res, 200, { text });
+      }
+      if (path === "/api/learnings") return send(res, 200, this.ledger.learnings());
+      if (path === "/api/follow-ups") return send(res, 200, this.ledger.followUps());
+      const file = staticFile(path);
+      if (file) {
+        res.writeHead(200, { "content-type": file.type, "cache-control": "no-cache" });
+        return void res.end(file.body);
+      }
+      send(res, 404, { error: "not found" });
+    } catch (e) {
+      const err = e as Error & { status?: number };
+      const known =
+        e instanceof CommandError ||
+        e instanceof HumanCommandError ||
+        e instanceof GateError ||
+        e instanceof LedgerError;
+      if (!known) this.log(`server error: ${err.stack ?? err.message}`);
+      if (!res.headersSent) send(res, err.status ?? (known ? 400 : 500), { error: err.message });
+      else res.end();
+    }
+  }
+
+  private async post(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    if (this.opts.readOnly)
+      return send(res, 403, { error: "read-only: this dashboard is watching another mozart" });
+    if (req.headers["x-mozart-token"] !== this.token)
+      return send(res, 403, { error: "bad or missing token" });
+    const m = path.match(/^\/api\/([a-z-]+)$/);
+    const handler = m ? this.commands[m[1]!] : undefined;
+    if (!handler) return send(res, 404, { error: "unknown command" });
+    const body = await readJson(req);
+    const message = await handler(body);
+    this.ledger.appendEvent("human.command", {
+      data: { command: m![1], source: req.headers["x-mozart-source"] ?? "dashboard" },
+    });
+    send(res, 200, { message });
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 1_000_000) throw new CommandError("request too large", 413);
+    chunks.push(c as Buffer);
+  }
+  if (!chunks.length) return {};
+  try {
+    const v = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  } catch {
+    throw new CommandError("invalid JSON");
+  }
+}
+
+/**
+ * CLI side: if a `mozart serve` holds this project, send the command to it and return its reply;
+ * otherwise undefined (the CLI then acts on the ledger itself).
+ */
+export async function forwardToServe(
+  ledger: Ledger,
+  command: string,
+  body: Record<string, unknown>,
+): Promise<string | undefined> {
+  const owner = ledger.lockOwner();
+  if (owner?.command !== "serve" || !owner.port || !owner.token || owner.pid === process.pid)
+    return undefined;
+  const res = await fetch(`http://127.0.0.1:${owner.port}/api/${command}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-mozart-token": owner.token, "x-mozart-source": "cli" },
+    body: JSON.stringify(body),
+  });
+  const out = (await res.json()) as { message?: string; error?: string };
+  if (!res.ok) throw new CommandError(out.error ?? `mozart serve answered ${res.status}`, res.status);
+  return out.message ?? "";
+}

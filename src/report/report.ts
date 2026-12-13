@@ -5,7 +5,7 @@ import { displayText } from "../chat/pm-chat.ts";
 import { firstAgent, ROLE, type Team } from "../config/team.ts";
 import { cap } from "../context/broker.ts";
 import { LAYOUT } from "../ledger/ledger.ts";
-import { needsYou } from "../workflow/engine.ts";
+import { needsYou } from "../workflow/needs-you.ts";
 import { failureText, runRole, succeeded, type Runtime } from "../workflow/runner.ts";
 import { computeMetrics, fmtCost, type Metrics } from "./metrics.ts";
 import { renderMetricsTable } from "./views.ts";

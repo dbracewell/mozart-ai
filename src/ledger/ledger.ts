@@ -73,6 +73,14 @@ export const MOZART_OWNED = [
 
 export class LedgerError extends Error {}
 
+export interface LockOwner {
+  pid: number;
+  command: string;
+  since: string;
+  port?: number;
+  token?: string;
+}
+
 export function atomicWrite(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
@@ -140,17 +148,29 @@ export class Ledger {
   // ---- lock: one writer process at a time ----
 
   /** Takes .mozart/lock. A lock left by a dead process is taken over. */
-  acquireLock(command: string): void {
-    const p = this.path(LAYOUT.lock);
-    if (existsSync(p)) {
-      const held = JSON.parse(readFileSync(p, "utf8")) as { pid: number; command: string; since: string };
-      if (held.pid !== process.pid && pidAlive(held.pid))
-        throw new LedgerError(
-          `another mozart (${held.command}, pid ${held.pid}) is running since ${held.since}`,
-        );
-    }
-    atomicWrite(p, JSON.stringify({ pid: process.pid, command, since: now() }));
+  acquireLock(command: string, extra: Record<string, unknown> = {}): void {
+    const held = this.lockOwner();
+    if (held && held.pid !== process.pid)
+      throw new LedgerError(
+        `another mozart (${held.command}, pid ${held.pid}) is running since ${held.since}`,
+      );
+    atomicWrite(
+      this.path(LAYOUT.lock),
+      JSON.stringify({ pid: process.pid, command, since: now(), ...extra }),
+    );
     this.lockHeld = true;
+  }
+
+  /** Who holds the lock, if a live process does. A `serve` owner also records its port and token. */
+  lockOwner(): LockOwner | undefined {
+    const p = this.path(LAYOUT.lock);
+    if (!existsSync(p)) return undefined;
+    try {
+      const held = JSON.parse(readFileSync(p, "utf8")) as LockOwner;
+      return pidAlive(held.pid) ? held : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   releaseLock(): void {

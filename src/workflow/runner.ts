@@ -1,6 +1,7 @@
 // Runs one agent for the workflow and records it in the ledger: runs/R-xxxxxx/{run.json, prompt.md,
 // transcript.jsonl}, run.started / run.finished events, and learnings from the result block.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { ActivityLog } from "./activity.ts";
 import { join, relative } from "node:path";
 import type { Agent } from "../config/team.ts";
 import type { ProjectConfig } from "../config/project.ts";
@@ -85,6 +86,7 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   // A scratch directory per run (Phase 1 exit finding 4): temporary files stay visible and are removed.
   const tmp = join(dir, "tmp");
   mkdirSync(tmp, { recursive: true });
+  const activity = new ActivityLog(join(dir, "activity.jsonl"));
   const out = await runAgent(
     rt.adapterFor(spec.agent.harness),
     {
@@ -102,9 +104,15 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
       transcriptPath: join(dir, "transcript.jsonl"),
       env: { TMPDIR: tmp },
     },
-    (ev) => rt.onEvent?.(record, ev),
+    (ev) => {
+      activity.push(ev);
+      rt.onEvent?.(record, ev);
+    },
     rt.signal,
-  ).finally(() => rmSync(tmp, { recursive: true, force: true }));
+  ).finally(() => {
+    activity.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
 
   const r = out.result;
   const ar = r.agentResult;

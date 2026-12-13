@@ -2,7 +2,7 @@
 import type { ProjectConfig } from "../config/project.ts";
 import type { Ledger } from "../ledger/ledger.ts";
 import type { Story, StoryStatus } from "../ledger/schemas.ts";
-import { needsYou } from "../workflow/engine.ts";
+import { needsYou } from "../workflow/needs-you.ts";
 import { gateStatus } from "../workflow/gates.ts";
 import { fmtCost, fmtDuration, fmtTokens, type Metrics } from "./metrics.ts";
 
