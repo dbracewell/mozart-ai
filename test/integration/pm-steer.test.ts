@@ -263,3 +263,72 @@ describe("notifications", () => {
     expect(existsSync(join(p.repo, ".mozart/chat"))).toBe(false); // no chat started
   });
 });
+
+describe("PM turns and cost (Phase 4 exit-run findings)", () => {
+  it("keeps a reply the budget stopped, and starts a fresh session once the context is large", async () => {
+    const repo = tempRepo();
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(repo, ".mozart/product"), { recursive: true });
+    writeFileSync(join(repo, ".mozart/product/vision.md"), "# Vision\n");
+    writeFileSync(join(repo, ".mozart/product/features.md"), FEATURES);
+    const calls: { prompt: string; session?: string }[] = [];
+    const conv = new PmConversation(repo, async (prompt, session) => {
+      calls.push({ prompt, session });
+      if (calls.length === 1)
+        return {
+          ok: true,
+          finalText: `On track.\n\n${block({ status: "done", summary: "status" })}`,
+          agentResult: { status: "done", summary: "status" } as never,
+          sessionId: "s-1",
+          usage: { inputTokens: 200_000, outputTokens: 500, costUsd: 1.9 },
+          violations: [],
+        };
+      writeFileSync(join(repo, ".mozart/product/features.md"), `${FEATURES}## F-2 Search (must)\n`);
+      return {
+        ok: false,
+        budgetStopped: true,
+        finalText: "I added F-2 Search to features.md.",
+        sessionId: "s-2",
+        usage: { inputTokens: 90_000, outputTokens: 4000, costUsd: 4.1 },
+        violations: [],
+      };
+    });
+    await conv.send("How is it going?");
+    const t = await conv.send("Add search");
+    // The first turn read 200k tokens: the second starts a new session with the recent messages.
+    expect(calls[0]!.session).toBeUndefined();
+    expect(calls[1]!.session).toBeUndefined();
+    expect(calls[1]!.prompt).toMatch(
+      /The conversation so far[\s\S]*Human: How is it going\?[\s\S]*You \(PM\): On track\./,
+    );
+    expect(calls[1]!.prompt).toMatch(/The human says:\n\nAdd search/);
+    // Stopped by the budget after doing the work: the reply and the change are kept.
+    expect(t).toMatchObject({ status: "changed", reply: "I added F-2 Search to features.md." });
+    expect(conv.messages().slice(-2)).toMatchObject([
+      { role: "pm", text: "I added F-2 Search to features.md.", files: [".mozart/product/features.md"] },
+      { role: "system", text: expect.stringMatching(/stopped by its budget at \$4\.10/) },
+    ]);
+  });
+});
+
+describe("the PM's facts", () => {
+  it("index the features with their status and lines, and fold finished sprints", async () => {
+    const { facts } = await import("../../src/report/report.ts");
+    const { computeMetrics } = await import("../../src/report/metrics.ts");
+    const p = await sprintProject({ turns: [] }, [{ id: "S-001" }, { id: "S-002" }]);
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(
+      join(p.repo, ".mozart/product/features.md"),
+      "# Features\n\n## F-1: Add todos\n\nadds\n\n## F-2: Search\n\nfinds\n\n## F-3: Export\n\nlater\n",
+    );
+    p.ledger.writeText(
+      ".mozart/backlog/epics/E-1.yaml".replace(".mozart/", ""),
+      "id: E-1\ntitle: Core\nrisk: low\nfeatures: [F-1, F-2]\n",
+    );
+    const s1 = p.ledger.readStory("S-001");
+    p.ledger.writeStory({ ...s1, status: "done" });
+    const f = facts(p.ledger, computeMetrics(p.ledger));
+    expect(f).toContain("- F-1 Add todos: in progress (1/2 stories done); lines 3-6");
+    expect(f).toContain("- F-3 Export: not planned; lines 11-14");
+  });
+});

@@ -489,13 +489,13 @@ export class Engine {
     return true;
   }
 
-  private runBudget(s: Story): number {
+  private runBudget(s: Story, kind: string): number {
     const b = this.project.budget;
     const left = Math.min(
       b.per_story_usd - (this.storyCost.get(s.id) ?? 0),
       b.per_sprint_usd - this.sprintCost,
     );
-    return Math.max(0.01, Math.min(b.per_run_usd, left));
+    return Math.max(0.01, Math.min(b.per_kind[kind] ?? b.per_run_usd, left));
   }
 
   private account(s: Story, res: RoleRunResult): void {
@@ -616,7 +616,7 @@ export class Engine {
       story: s.id,
       resumeSessionId: resume,
       allowedCommands: allowedCommands(this.project),
-      budgetUsd: this.runBudget(s),
+      budgetUsd: this.runBudget(s, "implement"),
       onStart: (r) => {
         s.active = { run: r.id, kind: "implement", agent: agent.name };
         this.save(s);
@@ -760,7 +760,7 @@ export class Engine {
       prompt: this.broker.review(s, role, diff, stat),
       story: s.id,
       allowedCommands: allowedCommands(this.project),
-      budgetUsd: this.runBudget(s),
+      budgetUsd: this.runBudget(s, "review"),
     });
     this.account(s, res);
     if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {
@@ -840,7 +840,7 @@ export class Engine {
       cwd: this.ledger.repo,
       prompt: this.broker.triage(s),
       story: s.id,
-      budgetUsd: this.runBudget(s),
+      budgetUsd: this.runBudget(s, "triage"),
     });
     this.account(s, res);
     if (this.cancelledByUser(res) || this.rateLimited(res, agent)) return;
@@ -990,7 +990,7 @@ export class Engine {
       prompt: this.broker.conflict(s, task.prompt),
       story: s.id,
       allowedCommands: allowedCommands(this.project),
-      budgetUsd: this.runBudget(s),
+      budgetUsd: this.runBudget(s, "conflict"),
       onStart: (r) => {
         s.active = { run: r.id, kind: "conflict", agent: agent.name };
         this.save(s);

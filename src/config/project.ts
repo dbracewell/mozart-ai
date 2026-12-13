@@ -78,6 +78,11 @@ export const ProjectConfigSchema = z.object({
   budget: z
     .object({
       per_run_usd: z.number().positive().default(2),
+      /**
+       * Per-run budgets for some run kinds, overriding per_run_usd: planning runs on a large model read
+       * the whole product and design, and cost more than an implement run (Phase 4 exit run).
+       */
+      per_kind: z.record(z.string(), z.number().positive()).default({ pm: 4, design: 4 }),
       per_story_usd: z.number().positive().default(6),
       per_sprint_usd: z.number().positive().default(40),
       /** For harnesses that report no cost (agy): stop a run after this many output tokens. */

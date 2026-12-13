@@ -238,7 +238,7 @@ describe("search over the project's memory", () => {
     expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
     const second = p.ledger.runs().find((r) => r.kind === "implement" && r.story === "S-002")!;
     const prompt = readFileSync(join(p.ledger.runDir(second.id), "prompt.md"), "utf8");
-    expect(prompt).toContain("### What reviewers found on related stories");
+    expect(prompt).toContain("### Known pitfalls in these areas");
     expect(prompt).toContain("- S-001 (security engineer): [low] the parser trusts header sizes");
     expect(prompt).toContain("### Similar finished stories\n\n- S-001 Parse request headers");
     const ctx = JSON.parse(readFileSync(join(p.ledger.runDir(second.id), "context.json"), "utf8"));

@@ -226,6 +226,7 @@ export class Serve {
         usage: out.usage,
         violations: r.violations ?? [],
         run: out.record.id,
+        budgetStopped: r.outcome === "budget_exceeded",
       };
     };
   }

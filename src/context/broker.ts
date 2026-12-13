@@ -160,7 +160,7 @@ export class ContextBroker {
    * review findings on related stories (pitfalls reviewers caught before), and similar finished
    * stories (the decisions are their own section), found by full-text search on the story (src/memory/search.ts).
    */
-  memory(query: string, exclude: string[] = []): string {
+  memory(query: string, exclude: string[] = [], areas: string[] = []): string {
     const idx = LedgerIndex.open(this.ledger);
     let hits: SearchHit[];
     try {
@@ -169,14 +169,22 @@ export class ContextBroker {
       idx.close();
     }
     const top = (kind: string, n: number) => hits.filter((h) => h.kind === kind).slice(0, n);
+    // Findings that name one of the story's files or directories first: they are the pitfalls most
+    // likely to recur (Phase 4: U-23 repeated a finding the engineer had been given).
+    const touches = (h: SearchHit) =>
+      areas.some((a) => a.length > 2 && h.text.includes(a.replace(/\/$/, "")));
+    const findings = [
+      ...hits.filter((h) => h.kind === "finding" && touches(h)),
+      ...hits.filter((h) => h.kind === "finding" && !touches(h)),
+    ].slice(0, 5);
     const groups: [string, string, SearchHit[], (h: SearchHit) => string][] = [
-      ["learnings", "Learnings", top("learning", 6), (h) => `- ${h.ref}: ${h.text}`],
       [
         "findings",
-        "What reviewers found on related stories",
-        top("finding", 4),
+        "Known pitfalls in these areas (reviewers found these on earlier stories: check your new code against each before you finish)",
+        findings,
         (h) => `- ${h.story} (${h.title.split(" on ")[0]}): ${cap(h.text, 400, "finding")}`,
       ],
+      ["learnings", "Learnings", top("learning", 6), (h) => `- ${h.ref}: ${h.text}`],
       [
         "stories",
         "Similar finished stories",
@@ -189,7 +197,7 @@ export class ContextBroker {
       if (!items.length) continue;
       this.note(
         kind,
-        items.map((h) => (kind === "findings" ? h.ref : h.ref)),
+        items.map((h) => h.ref),
       );
       out.push(`### ${title}\n\n${items.map(line).join("\n")}`);
     }
@@ -257,7 +265,7 @@ export class ContextBroker {
         section("Decisions", this.decisions()),
         section("Already merged dependencies", this.dependencies(story, all)),
         section("Other stories in this sprint", this.sprintmates(story, all)),
-        section("From the project's memory", this.memory(storyQuery(story), [story.id])),
+        section("From the project's memory", this.memory(storyQuery(story), [story.id], story.areas)),
         section(
           "Repository map (integration branch; your story's areas first)",
           this.repoMap(story, CAPS.repoMap),

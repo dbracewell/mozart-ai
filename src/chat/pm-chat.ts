@@ -92,6 +92,7 @@ export function harnessTurnRunner(o: {
       sessionId: r.sessionId,
       usage: out.usage,
       violations,
+      budgetStopped: r.outcome === "budget_exceeded",
     };
   };
 }

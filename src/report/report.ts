@@ -23,8 +23,42 @@ function overall(m: Metrics, blocked: number): string {
 }
 
 /** The facts the PM writes from: stories with their outcome, open questions, escalations. */
-export function facts(ledger: Ledger, m: Metrics): string {
+/**
+ * One line per feature in features.md: its status from the stories of the epics that implement it,
+ * and its line range, so the PM reads only the sections it needs (Phase 4: whole-file reads made
+ * each steering turn cost about $2.50).
+ */
+export function featuresIndex(ledger: Ledger): string {
+  const text = ledger.readText(LAYOUT.features);
+  if (!text) return "";
+  const lines = text.split("\n");
+  const heads = lines.flatMap((l, i) => (/^## (F-\d+)\b/.test(l) ? [i] : []));
   const stories = ledger.stories();
+  const epics = ledger.epics();
+  return heads
+    .map((start, k) => {
+      const end = (heads[k + 1] ?? lines.length) - 1;
+      const id = /^## (F-\d+)/.exec(lines[start]!)![1]!;
+      const title = lines[start]!.replace(/^## F-\d+:?\s*/, "");
+      const own = epics.filter((e) => e.features.includes(id)).map((e) => e.id);
+      const ss = stories.filter((s) => s.epic !== undefined && own.includes(s.epic));
+      const status = !ss.length
+        ? "not planned"
+        : ss.every((s) => s.status === "done" || s.status === "cancelled")
+          ? "done"
+          : `in progress (${ss.filter((s) => s.status === "done").length}/${ss.length} stories done)`;
+      return `- ${id} ${title}: ${status}; lines ${start + 1}-${end + 1}`;
+    })
+    .join("\n");
+}
+
+export function facts(ledger: Ledger, m: Metrics): string {
+  const all = ledger.stories();
+  // Stories of finished earlier sprints as one line each sprint; the rest in full.
+  const current = ledger.currentSprint();
+  const earlier = ledger.sprints().filter((sp) => sp.id !== current?.id && sp.status === "done");
+  const folded = new Set(earlier.flatMap((sp) => sp.stories));
+  const stories = all.filter((s) => !folded.has(s.id) || s.status !== "done");
   const lines = stories.map((s) => {
     const extra =
       s.status === "done"
@@ -36,7 +70,18 @@ export function facts(ledger: Ledger, m: Metrics): string {
   });
   return [
     `Numbers (computed by Mozart; quote them, do not recompute):\n${renderMetricsTable(m)}`,
-    `Stories:\n${cap(lines.join("\n"), 12_000, "stories")}`,
+    `Features (status from their stories; read only the lines you need from features.md):\n${featuresIndex(ledger) || "- none yet"}`,
+    `Stories:\n${cap(
+      [
+        ...earlier.map(
+          (sp) =>
+            `- ${sp.id}: ${sp.stories.length} stories done (${sp.stories[0]}–${sp.stories.at(-1)}); details in .mozart/backlog/stories/`,
+        ),
+        ...lines,
+      ].join("\n"),
+      12_000,
+      "stories",
+    )}`,
     `Open follow-ups (review findings and engineers' notes, candidates for the next sprint):\n${
       ledger
         .followUps()

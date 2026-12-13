@@ -37,6 +37,8 @@ export interface ChatMessage {
 export interface ChatState {
   mode: PmMode;
   session?: string;
+  /** Input tokens the last turn read: past FRESH_SESSION_TOKENS the next turn starts a new session. */
+  lastInputTokens?: number;
   turns: number;
   /** discover: the product files were written. */
   drafted?: boolean;
@@ -54,7 +56,16 @@ export interface TurnOutput {
   /** Files written outside what the PM may write. */
   violations: string[];
   run?: string;
+  /** The run was stopped by its budget (it may have finished its work first). */
+  budgetStopped?: boolean;
 }
+
+/**
+ * A resumed session re-reads everything it has read before on every turn; past this, a turn starts a
+ * fresh session with the recent messages in its prompt (the PM cost $2.37 and $2.80 a turn in the
+ * Phase 4 exit run).
+ */
+export const FRESH_SESSION_TOKENS = 150_000;
 
 export type TurnRunner = (prompt: string, session: string | undefined) => Promise<TurnOutput>;
 
@@ -79,7 +90,7 @@ export const OPENING =
 export const WRAP_UP =
   "Wrap up now. Write vision.md, features.md and the project brief from what you know, marking anything unconfirmed as an open question.";
 const STEER_OPENING =
-  'This is a steering session: the product files exist (read .mozart/product/ first). Answer the human\'s question or make the change they ask for, following the section "Steering an existing product" of your instructions.';
+  'This is a steering session: the product files exist. Read .mozart/product/vision.md and the project brief first; read features.md only in the sections you need, using the line ranges in the facts below (finished features rarely need re-reading). Answer the human\'s question or make the change they ask for, following the section "Steering an existing product" of your instructions.';
 
 export interface PmConversationOptions {
   /** Current facts for steering turns (numbers, stories, follow-ups, needs-you). */
@@ -205,6 +216,15 @@ export class PmConversation {
     if (text !== undefined) this.add({ role: "human", text });
     else if (o.wrapUp) this.add({ role: "human", text: "(wrap up and write the product files)" });
 
+    if (state.mode === "steer" && state.session && (state.lastInputTokens ?? 0) > FRESH_SESSION_TOKENS) {
+      state.session = undefined;
+      const recent = this.messages()
+        .slice(-7, text !== undefined || o.wrapUp ? -1 : undefined)
+        .map((m) => `${m.role === "pm" ? "You (PM)" : m.role === "human" ? "Human" : "Mozart"}: ${m.text}`)
+        .join("\n\n");
+      if (recent)
+        prompt = `${STEER_OPENING}\n\nThe conversation so far (most recent last; the product files are current):\n\n${recent.length > 6000 ? `…${recent.slice(-6000)}` : recent}\n\n---\n\n${prompt}`;
+    }
     const before = this.hashes();
     let out = await this.runTurn(prompt, state.session);
     state.turns++;
@@ -229,6 +249,32 @@ export class PmConversation {
     const after = this.hashes();
     const files = [...after.keys()].filter((f) => after.get(f) !== before.get(f));
     const usage = out.usage;
+    state.lastInputTokens = usage.inputTokens;
+
+    // Stopped by the budget after doing its work: keep the reply instead of reporting a failure.
+    const reply0 = displayText(out.finalText);
+    if (!out.ok && out.budgetStopped && reply0 && (files.length || state.mode === "steer")) {
+      this.save(state);
+      this.add({
+        role: "pm",
+        text: reply0,
+        files: files.length ? files : undefined,
+        run: out.run,
+        costUsd: usage.costUsd,
+      });
+      this.add({
+        role: "system",
+        text: `The PM's run was stopped by its budget${usage.costUsd ? ` at $${usage.costUsd.toFixed(2)}` : ""} after writing this reply; its changes are kept. Raise budget.per_kind.pm if this keeps happening.`,
+        run: out.run,
+      });
+      return {
+        status: files.length ? "changed" : "replied",
+        reply: reply0,
+        files,
+        usage,
+        violations: out.violations,
+      };
+    }
 
     if (!out.ok || !out.agentResult) {
       this.save(state);

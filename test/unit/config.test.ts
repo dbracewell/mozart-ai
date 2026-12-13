@@ -114,3 +114,16 @@ describe("project config", () => {
     expect(allowedCommands(cfg)).toEqual(["npm test"]);
   });
 });
+
+describe("budgets per run kind", () => {
+  it("gives planning runs more by default, and a project can override any kind", () => {
+    expect(parseProjectConfig({ version: 1, project: "p" }).budget.per_kind).toEqual({ pm: 4, design: 4 });
+    const c = parseProjectConfig({
+      version: 1,
+      project: "p",
+      budget: { per_run_usd: 1, per_kind: { review: 0.5 } },
+    });
+    expect(c.budget.per_kind).toEqual({ review: 0.5 });
+    expect(c.budget.per_run_usd).toBe(1);
+  });
+});
