@@ -9,7 +9,7 @@ import { Serve, forwardToServe } from "../../src/server/serve.ts";
 import type { DashboardState } from "../../src/server/state.ts";
 import { WEB_DIR, stripped } from "../../src/server/static.ts";
 import { Engine } from "../../src/workflow/engine.ts";
-import { sprintProject, type FakeProject } from "../helpers/project.ts";
+import { fakeProject, sprintProject, type FakeProject } from "../helpers/project.ts";
 import { RESULT_DONE, tempDir } from "../helpers/tmp.ts";
 
 const block = (o: Record<string, unknown>) => "```json\n" + JSON.stringify(o) + "\n```";
@@ -67,6 +67,31 @@ async function until<T>(f: () => Promise<T> | T, ok: (v: T) => boolean, ms = 10_
 }
 
 describe("mozart serve", () => {
+  it("keeps a failed plan in Needs you until the next attempt", async () => {
+    const p = await fakeProject({ turns: [] });
+    const s = await start(p);
+    expect((await post(s, "plan", {})).status).toBe(200);
+    // The engine loop runs again after planning; the failure must not be replaced by its message.
+    const st = await until(
+      () => get<DashboardState>(s, "/api/state"),
+      (v) => !v.serve.planning && v.needsYou.some((n) => n.kind === "planning"),
+    );
+    const item = st.needsYou.find((n) => n.kind === "planning");
+    expect(item).toMatchObject({
+      kind: "planning",
+      next: false,
+      message: expect.stringMatching(/no features yet/),
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await get<DashboardState>(s, "/api/state")).needsYou.map((n) => n.kind)).toContain("planning");
+    expect((await post(s, "plan", {})).status).toBe(200);
+    const again = await until(
+      () => get<DashboardState>(s, "/api/state"),
+      (v) => !v.serve.planning,
+    );
+    expect(again.needsYou.filter((n) => n.kind === "planning")).toHaveLength(1);
+  });
+
   it("runs the sprint, shows what needs the human, and resumes on a dashboard command", async () => {
     const p = await sprintProject(
       { turns: [permissionTurn, { ...eng("S-001"), when: "needs more work" }, eng("S-002")] },

@@ -24,6 +24,8 @@ export interface ServeStatus {
   planning?: boolean;
   /** A PM chat turn is running. */
   chatBusy?: boolean;
+  /** The last `plan` in this server failed; kept until the next one starts. */
+  planFailure?: { message: string; run?: string; next: boolean };
 }
 
 export interface StoryCard {
@@ -110,6 +112,12 @@ export function buildState(
   }
 
   const needs: NeedsYouItem[] = [];
+  if (serve.planFailure)
+    needs.push({
+      kind: "planning",
+      ...serve.planFailure,
+      text: `Planning failed: ${serve.planFailure.message}`,
+    });
   const gate = gateItem(ledger, project);
   if (gate) needs.push(gate);
   needs.push(...storyItems(stories));

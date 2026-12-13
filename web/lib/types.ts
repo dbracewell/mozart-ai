@@ -30,7 +30,8 @@ export type NeedsYouItem =
     }
   | { kind: "escalated"; story: string; title: string; reason: string; text: string }
   | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
-  | { kind: "budget"; spent: number; limit: number; text: string };
+  | { kind: "budget"; spent: number; limit: number; text: string }
+  | { kind: "planning"; message: string; run?: string; next: boolean; text: string };
 
 export interface StoryCard {
   id: string;

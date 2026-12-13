@@ -74,6 +74,7 @@ export class Serve {
   private paused = false;
   private closing = false;
   private planning = false;
+  private planFailure?: { message: string; run?: string; next: boolean };
   /** A command changed something since the engine last started. */
   private dirty = false;
   private loopDone: Promise<void> | undefined;
@@ -115,6 +116,7 @@ export class Serve {
       engine: this.state,
       message: this.message,
       planning: this.planning,
+      planFailure: this.planFailure,
       chatBusy: this.chat?.isBusy ?? false,
     };
   }
@@ -292,22 +294,32 @@ export class Serve {
       if (this.engine) throw new CommandError("the sprint is running: pause it before planning", 409);
       if (this.planning) throw new CommandError("planning is already running", 409);
       this.planning = true;
+      this.planFailure = undefined;
       this.setState("planning", "Planning...");
+      const firstRun = this.ledger.runs().length;
+      const failed = (message: string) => {
+        // The run that stopped planning, so the dashboard can link to what the agent said.
+        const run = this.ledger
+          .runs()
+          .slice(firstRun)
+          .findLast((r) => r.kind === "design" || r.kind === "backlog");
+        this.planFailure = { message, run: run?.id, next: b.next === true };
+        return `Planning failed: ${message}`;
+      };
       void planProject(this.rt, this.team, { next: b.next === true, log: (l) => this.log(l) })
         .then(
           (res) =>
             [
-              res.status === "failed" ? "Planning failed." : "",
+              res.status === "failed" ? failed(res.message) : res.message,
               ...res.warnings.map((w) => `warning: ${w}`),
-              res.message,
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          (e: unknown) => `Planning failed: ${(e as Error).message}`,
+            ].join("\n"),
+          (e: unknown) => failed((e as Error).message),
         )
         .then((message) => {
           this.planning = false;
           this.setState(this.paused ? "paused" : "idle", message);
+          // The failure stays in Needs you; a gate that planning opened shows there too.
+          this.changed();
           this.wakeUp();
         });
       return "Planning started: the Tech Manager and Scrum Master are at work (see the dashboard).";

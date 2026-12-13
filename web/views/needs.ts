@@ -124,6 +124,16 @@ function Item({ item, isNew }: { item: NeedsYouItem; isNew: boolean }) {
           ${item.on.length === 1 ? "is" : "are"} escalated or cancelled.
         </p>
       </article>`;
+    case "planning":
+      return html`<article class=${cls}>
+        <div class="need-kind critical">Planning failed</div>
+        <h3>The next sprint could not be planned</h3>
+        <p>${item.message}</p>
+        <div class="row">
+          <${Busy} onClick=${() => command("plan", { next: item.next })}>Plan again<//>
+          ${item.run ? html`<a class="btn ghost" href=${`#/run/${item.run}`}>What the agent said</a>` : null}
+        </div>
+      </article>`;
     case "budget":
       return html`<article class=${cls}>
         <div class="need-kind critical">Budget</div>
