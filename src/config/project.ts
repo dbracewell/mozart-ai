@@ -52,6 +52,8 @@ export const ProjectConfigSchema = z.object({
       test: z.string().default(""),
       build: z.string().optional(),
       lint: z.string().optional(),
+      /** Starts the product or prints its usage (e.g. "node bin/todo.js"), so agents can check what they wrote. */
+      run: z.string().optional(),
       /** Extra command prefixes agents may run (e.g. "npx tsc"). */
       allow: z.array(z.string()).default([]),
     })
@@ -171,6 +173,8 @@ export function renderProjectConfig(cfg: ProjectConfig): string {
 export function allowedCommands(cfg: ProjectConfig): string[] {
   const c = cfg.commands;
   return [
-    ...new Set([c.setup, c.test, c.build, c.lint, ...c.allow].filter((x): x is string => !!x && !!x.trim())),
+    ...new Set(
+      [c.setup, c.test, c.build, c.lint, c.run, ...c.allow].filter((x): x is string => !!x && !!x.trim()),
+    ),
   ];
 }

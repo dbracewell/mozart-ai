@@ -23,7 +23,7 @@ export const TM_TURN: FakeTurn = {
       "# ADR-0001 Use Node\n## Decision\nPlain Node with node:test.\n",
     ),
     write(".mozart/backlog/epics/E-1.yaml", "id: E-1\ntitle: Core\nfeatures: [F-1]\nrisk: low\n"),
-    write(".mozart/design/commands.yaml", "test: node --test\nsetup: npm install\n"),
+    write(".mozart/design/commands.yaml", "test: node --test\nsetup: npm install\nrun: node bin/app.js\n"),
   ],
   final: RESULT_DONE({ artifacts: [".mozart/design/architecture.md"] }),
 };
@@ -49,7 +49,11 @@ describe("planning", () => {
     expect(res.status).toBe("planned");
     expect(res.message).toMatch(/Wave 2 \(2 in parallel\)/);
     // TM's commands fill the empty project commands
-    expect(loadProjectConfig(p.repo).commands).toMatchObject({ test: "node --test", setup: "npm install" });
+    expect(loadProjectConfig(p.repo).commands).toMatchObject({
+      test: "node --test",
+      setup: "npm install",
+      run: "node bin/app.js",
+    });
     const s3 = p.ledger.readStory("S-003");
     expect(s3).toMatchObject({
       status: "ready",
@@ -222,6 +226,7 @@ describe("context broker", () => {
       "Reviewer findings to fix",
       "Test command: `true`",
       "Setup (already run in this worktree): `npm install`",
+      "Run the product: `node bin/app.js`",
     ])
       expect(prompt).toContain(part);
     expect(broker.followUp(s2, s2.notes)).not.toContain("# Architecture");

@@ -33,6 +33,7 @@ const CommandsSchema = z.object({
   test: z.string().optional(),
   build: z.string().optional(),
   lint: z.string().optional(),
+  run: z.string().optional(),
 });
 
 /** Fills project commands the human left empty from the TM's design/commands.yaml. */
@@ -47,7 +48,7 @@ export function adoptDesignCommands(rt: Runtime): string[] {
   }
   const c = rt.project.commands;
   const adopted: string[] = [];
-  for (const k of ["setup", "test", "build", "lint"] as const) {
+  for (const k of ["setup", "test", "build", "lint", "run"] as const) {
     if (cmds[k] && !c[k]) {
       c[k] = cmds[k];
       adopted.push(`${k}: ${cmds[k]}`);

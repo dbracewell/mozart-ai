@@ -241,6 +241,10 @@ export class ContextBroker {
         : "",
       c.build ? `- Build: \`${c.build}\`` : "",
       c.lint ? `- Lint: \`${c.lint}\`` : "",
+      c.run
+        ? `- Run the product: \`${c.run}\` (with arguments; stop anything you start before you finish)`
+        : "",
+      c.allow.length ? `- Also allowed: ${c.allow.map((a) => `\`${a}\``).join(", ")}` : "",
     ]
       .filter(Boolean)
       .join("\n");

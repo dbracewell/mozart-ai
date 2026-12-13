@@ -103,10 +103,10 @@ Sprint numbers (`mozart report`):
 - **OpenCode.** The fastest reviewer on this team (about 20 s per review). Its Copilot cost is a list price ($0.04–0.07 a review), reported as notional.
   - OpenCode keeps its sign-in in a database, so it stays on the host under isolation.
   - It merges the user's own `~/.opencode/opencode.json` (default model, global `AGENTS.md`) under Mozart's per-run config. Mozart overrides only what it needs to.
-- **The Tech Writer could not run the product.** It was refused `node bin/todo.js help` and `npm start`, so it wrote the guide's examples from the code and said so (follow-up U-32). The project's allowed commands are its test command plus an explicit list, and nothing lets a role run the app. This needs an addition before the Tech Writer can verify docs: a `commands.run` entry that docs roles may use, or the CLI's entry point in `commands.allow`.
-- **Cost display.** The status line says $1.35 this sprint, but the sprint table says $1.10. The difference is the retro run ($0.24), counted in one and not the other. Not fixed yet.
+- **The Tech Writer could not run the product.** It was refused `node bin/todo.js help` and `npm start`, so it wrote the guide's examples from the code and said so (follow-up U-32). The project's allowed commands are its test command plus an explicit list, and nothing lets a role run the app. **Fixed after the run:** `commands.run` says how to start the product. The TM proposes it in `design/commands.yaml`, every agent may run it, and prompts list it with the extra allowed commands.
+- **Cost display.** The status line says $1.35 this sprint, but the sprint table says $1.10. The difference is the retro run ($0.24), counted in one and not the other. **Fixed after the run:** both now count every run in the sprint's window.
 - **Security findings.** The security engineer filed 8 low findings on the export/import code (U-24–U-31): file permissions, empty file names, non-array API responses, unbounded reads. All passed review as low; the report suggests a hardening round.
 
 ## What's left in Phase 5
 
-Gemini CLI and Aider adapters; mixed-harness A/B comparisons per role; stacked-branch parallelism; a multi-project view; and from this run, a "run the product" command for docs roles and the cost display.
+Gemini CLI and Aider adapters; mixed-harness A/B comparisons per role; stacked-branch parallelism; a multi-project view; Both findings from this run are fixed.

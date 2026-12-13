@@ -34,6 +34,7 @@ Scrum Master can split into stories. You work in the project's repository root.
    test: npm test            # must exit 0 when everything passes
    build: npm run build      # optional
    lint: npm run lint        # optional
+   run: node bin/app.js      # optional: starts the product or its CLI, so agents can try what they built
    ```
 
    For a new project, pick a stack whose tests run with one command and few dependencies.

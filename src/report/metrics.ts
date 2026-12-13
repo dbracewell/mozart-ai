@@ -139,9 +139,9 @@ function projections(ledger: Ledger, stories: Story[], totalUsd: number): Projec
       points: sp.points,
       pointsDone: mine.filter((st) => inWindow(doneAt(st))).reduce((n, st) => n + st.estimate, 0),
       carriedOver: sp.carried_over.length,
-      costUsd: runs
-        .filter((r) => r.story && ids.has(r.story) && inWindow(r.started_at))
-        .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0),
+      // Every run in the sprint's window (stories, triage, the retro, a PM chat during the sprint): the
+      // same rule as the status line's "cost this sprint". Planning before the start has its own column.
+      costUsd: runs.filter((r) => inWindow(r.started_at)).reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0),
       planningCostUsd: planningCost(runs, sprints, i),
       interventions: events.filter(
         (e) => e.type === "human.intervention" && planningWindowOrSprint(sprints, i, e.ts),

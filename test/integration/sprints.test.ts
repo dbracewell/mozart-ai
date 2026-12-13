@@ -157,7 +157,24 @@ describe("sprints", () => {
     await retryStory(p.ledger, "S-002");
     expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
 
+    // A run with no story inside sprint-02 (like its retro) counts in both of the sprint's cost figures.
+    const s2done = p.ledger.sprints()[1]!;
+    const mid = new Date(
+      (Date.parse(s2done.started_at!) + Date.parse(s2done.finished_at!)) / 2,
+    ).toISOString();
+    p.ledger.writeRun({
+      id: "R-000900",
+      kind: "retro",
+      role: "scrum_master",
+      agent: "scrum-master",
+      harness: "fake",
+      cwd: ".",
+      started_at: mid,
+      usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.25 },
+    });
     const m = computeMetrics(p.ledger);
+    expect(m.projections.sprints.at(-1)!.costUsd).toBeCloseTo(m.sprintCostUsd);
+    expect(m.sprintCostUsd).toBeGreaterThanOrEqual(0.25);
     expect(m.projections.sprints.map((x) => [x.id, x.pointsDone, x.points, x.carriedOver])).toEqual([
       ["sprint-01", 2, 4, 0],
       ["sprint-02", 5, 5, 1],

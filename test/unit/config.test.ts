@@ -120,6 +120,14 @@ describe("project config", () => {
     expect(cfg.project).toBe("todo-api");
     expect(allowedCommands(cfg)).toEqual(["npm test"]);
   });
+
+  it("lets agents run the product's run command", () => {
+    const cfg = parseProjectConfig({
+      project: "p",
+      commands: { test: "npm test", run: "node bin/todo.js", allow: ["npx tsc", "npm test"] },
+    });
+    expect(allowedCommands(cfg)).toEqual(["npm test", "node bin/todo.js", "npx tsc"]);
+  });
 });
 
 describe("budgets per run kind", () => {
