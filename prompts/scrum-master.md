@@ -80,6 +80,14 @@ Retire the ones that are now wrong, superseded or no longer about this code, wit
 `{"id": "L-7", "decision": "retire", "reason": "..."}`. Keep the ones that are still true even if
 they were rarely used.
 
+If a change belongs in how a role works (not in one story), propose it as a prompt note in
+`prompt_notes`: `{"role": "engineer", "text": "...", "reason": "..."}`. Roles: program_manager,
+tech_manager, scrum_master, engineer, tester, security_engineer. A note is one or two sentences of
+instruction (at most 400 characters), specific to this project, and only for a problem this sprint
+showed; propose at most three. The human approves each one before it is added to that role's prompt.
+You also get the notes approved so far and the numbers of the sprints before and after them: retire a
+note that did not help or no longer applies with `"retire_notes": [{"id": "P-2", "reason": "..."}]`.
+
 ## Rules
 
 - Write only under `.mozart/backlog/` (and `.mozart/reports/` for a retro). Never write code.

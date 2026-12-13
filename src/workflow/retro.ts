@@ -58,6 +58,16 @@ function retroPrompt(rt: Runtime, sprint: Sprint): string {
     `## Numbers (computed by Mozart)\n\n${renderMetricsTable(computeMetrics(ledger))}`,
     `## What went wrong\n\n${cap(trouble.join("\n") || "Nothing failed, blocked or escalated.", 8000, "history")}`,
     `## Pending learnings (${pending.length})\n\n${cap(pending.map((l) => `- ${l.id} [${l.tags.join(", ")}]${l.similar_to ? ` (like ${l.similar_to})` : ""}: ${l.text}`).join("\n") || "None.", 12000, "learnings")}`,
+    `## Prompt notes approved so far\n\n${
+      ledger
+        .promptNotes()
+        .filter((n) => n.status === "approved")
+        .map(
+          (n) =>
+            `- ${n.id} (${n.role}, approved ${n.decided?.slice(0, 10) ?? "?"}${n.sprint ? `, from the ${n.sprint} retro` : ""}): ${n.text}`,
+        )
+        .join("\n") || "None."
+    }`,
     `## Accepted learnings for this sprint's areas (${related.length})\n\n${cap(related.map((l) => `- ${l.id} (in ${uses.get(l.id) ?? 0} prompts) [${l.tags.join(", ")}]: ${l.text}`).join("\n") || "None.", 8000, "accepted learnings")}`,
   ].join("\n\n");
 }
@@ -105,10 +115,43 @@ export async function runRetro(rt: Runtime, team: Team, sprint: Sprint): Promise
     if (status === "accepted") accepted++;
     else rejected++;
   }
+  const ar = res.result.agentResult!;
+  const roles = new Set(team.agents.map((a) => a.role));
+  const proposed = rt.ledger.addPromptNotes(
+    ar.prompt_notes.filter((n) => roles.has(n.role)).slice(0, 5),
+    res.record.id,
+    sprint.id,
+  );
+  if (proposed.length)
+    rt.ledger.appendEvent("prompt_note.proposed", {
+      run: res.record.id,
+      data: { ids: proposed.map((n) => n.id) },
+    });
+  const approved = new Set(
+    rt.ledger
+      .promptNotes()
+      .filter((n) => n.status === "approved")
+      .map((n) => n.id),
+  );
+  for (const r of ar.retire_notes.filter((x) => approved.has(x.id))) {
+    rt.ledger.setPromptNoteStatus([r.id], "retired", { note: r.reason || "retired by the retro" });
+    rt.ledger.appendEvent("prompt_note.retired", {
+      run: res.record.id,
+      data: { id: r.id, reason: r.reason },
+    });
+  }
   const report = rt.ledger.readText(retroPath(sprint)) ? `.mozart/${retroPath(sprint)}` : undefined;
   rt.ledger.appendEvent("retro.done", {
     run: res.record.id,
-    data: { sprint: sprint.id, accepted, rejected, retired, undecided: pending.size, report },
+    data: {
+      sprint: sprint.id,
+      accepted,
+      rejected,
+      retired,
+      undecided: pending.size,
+      report,
+      notes: proposed.length,
+    },
   });
   return { ok: true, accepted, rejected, report };
 }

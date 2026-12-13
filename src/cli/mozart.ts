@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { NOTES_CAP, notesFor } from "../memory/prompt-notes.ts";
+import { composeSystemPrompt } from "../workflow/runner.ts";
+import { runRetro } from "../workflow/retro.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { DOC_KINDS, type DocKind } from "../memory/search.ts";
 import { spawn } from "node:child_process";
@@ -367,6 +370,94 @@ program
     const res = await writeReport(ctx.rt, ctx.team, { agent: o.agent });
     if (res.warning) console.log(`warning: ${res.warning}`);
     console.log(`Wrote ${res.path}`);
+  });
+
+program
+  .command("prompt-notes")
+  .description("list the retro's prompt notes; approve, reject or retire them")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--approve <ids>", "comma-separated ids of pending notes")
+  .option("--reject <ids>", "comma-separated ids of pending notes")
+  .option("--retire <ids>", "comma-separated ids of approved notes")
+  .action(async (o: { cwd: string; approve?: string; reject?: string; retire?: string }) => {
+    const ledger = new Ledger(resolve(o.cwd));
+    const ids = (v?: string) => (v ? v.split(",").map((x) => x.trim()) : []);
+    const body = { approve: ids(o.approve), reject: ids(o.reject), retire: ids(o.retire) };
+    const changing = body.approve.length + body.reject.length + body.retire.length > 0;
+    if (changing && !(await served(ledger, "prompt-notes", body)))
+      withLock(ledger, "prompt-notes", () => {
+        const notes = ledger.promptNotes();
+        const has = (id: string, st: string) => notes.some((n) => n.id === id && n.status === st);
+        const acc = body.approve.filter((id) => has(id, "pending"));
+        const rej = body.reject.filter((id) => has(id, "pending"));
+        const ret = body.retire.filter((id) => has(id, "approved"));
+        ledger.setPromptNoteStatus(acc, "approved");
+        ledger.setPromptNoteStatus(rej, "rejected", { note: "rejected by the human" });
+        ledger.setPromptNoteStatus(ret, "retired", { note: "retired by the human" });
+        for (const id of acc) ledger.appendEvent("prompt_note.approved", { data: { id } });
+        console.log(`Approved ${acc.length}, rejected ${rej.length}, retired ${ret.length}.`);
+      });
+    for (const n of ledger.promptNotes())
+      console.log(
+        `${n.id.padEnd(5)} ${n.status.padEnd(9)} ${n.role.padEnd(18)} ${n.text}${n.reason ? `  (${n.reason})` : ""}`,
+      );
+  });
+
+program
+  .command("prompt")
+  .description("print a role's assembled system prompt, with this project's approved notes")
+  .argument("<action>", "show")
+  .argument("<role>", "a role from the team, e.g. engineer")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (action: string, role: string, o: { cwd: string }) => {
+    const { rt, team } = await loadContext(resolve(o.cwd));
+    const agent = team.agents.find((a) => a.role === role);
+    if (action !== "show" || !agent) {
+      console.error(
+        action !== "show"
+          ? "usage: mozart prompt show <role>"
+          : `no role ${role}; the team has ${[...new Set(team.agents.map((a) => a.role))].join(", ")}`,
+      );
+      process.exit(2);
+    }
+    const mcp = rt.project.memory.mcp && rt.adapterFor(agent.harness).id === "claude-code";
+    const notes = notesFor(rt.ledger, role);
+    console.log(composeSystemPrompt(agent.prompt, notes, mcp));
+    if (notes.dropped.length)
+      console.error(
+        `\n(${notes.dropped.join(", ")} left out: the notes are over ${NOTES_CAP} characters; retire some)`,
+      );
+  });
+
+program
+  .command("retro")
+  .description("run the Scrum Master's retro for a finished sprint again (learnings, prompt notes)")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--sprint <id>", "the sprint (default: the current one)")
+  .action(async (o: { cwd: string; sprint?: string }) => {
+    const ctx = await loadContext(resolve(o.cwd), { probe: true });
+    const sprint = o.sprint
+      ? ctx.ledger.sprints().find((s) => s.id === o.sprint)
+      : ctx.ledger.currentSprint();
+    if (!sprint) {
+      console.error(o.sprint ? `no sprint ${o.sprint}` : "no sprint yet");
+      process.exit(2);
+    }
+    ctx.ledger.acquireLock("retro");
+    try {
+      const res = await runRetro(ctx.rt, ctx.team, sprint);
+      if (!res.ok) {
+        console.error(`The retro failed: ${res.error}`);
+        process.exitCode = 1;
+        return;
+      }
+      const notes = ctx.ledger.promptNotes().filter((n) => n.status === "pending").length;
+      console.log(
+        `Retro: ${res.accepted} learning(s) accepted, ${res.rejected} rejected; ${notes} prompt note(s) to approve (\`mozart prompt-notes\`).${res.report ? ` Report: ${res.report}` : ""}`,
+      );
+    } finally {
+      ctx.ledger.releaseLock();
+    }
   });
 
 program

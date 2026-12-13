@@ -23,6 +23,8 @@ import {
   EpicSchema,
   EventSchema,
   FollowUpSchema,
+  PromptNoteSchema,
+  type PromptNote,
   LearningSchema,
   RunRecordSchema,
   SprintSchema,
@@ -54,6 +56,7 @@ export const LAYOUT = {
   memory: "memory",
   brief: "memory/project-brief.md",
   learnings: "memory/learnings.jsonl",
+  promptNotes: "memory/prompt-notes.yaml",
   runs: "runs",
   reports: "reports",
   events: "events.jsonl",
@@ -394,6 +397,63 @@ export class Ledger {
   }
 
   // ---- follow-ups ----
+
+  // ---- prompt notes ----
+
+  promptNotes(): PromptNote[] {
+    const p = this.path(LAYOUT.promptNotes);
+    if (!existsSync(p)) return [];
+    return z.array(PromptNoteSchema).parse(parse(readFileSync(p, "utf8")) ?? []);
+  }
+
+  addPromptNotes(
+    items: { role: string; text: string; reason?: string }[],
+    source: string,
+    sprint?: string,
+  ): PromptNote[] {
+    if (!items.length) return [];
+    const all = this.promptNotes();
+    let n = Math.max(0, ...all.map((x) => Number(x.id.slice(2))));
+    const seen = new Set(
+      all.filter((x) => x.status !== "rejected").map((x) => `${x.role}\n${x.text.trim().toLowerCase()}`),
+    );
+    const added: PromptNote[] = [];
+    for (const it of items) {
+      const text = scrub(it.text.trim()).slice(0, 600);
+      const key = `${it.role}\n${text.toLowerCase()}`;
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      added.push({
+        id: `P-${++n}`,
+        role: it.role,
+        text,
+        reason: it.reason?.trim() ?? "",
+        source,
+        ...(sprint ? { sprint } : {}),
+        status: "pending",
+        created: now(),
+      });
+    }
+    if (added.length) atomicWrite(this.path(LAYOUT.promptNotes), stringify([...all, ...added]));
+    return added;
+  }
+
+  setPromptNoteStatus(
+    ids: string[],
+    status: PromptNote["status"],
+    extra: { text?: string; note?: string } = {},
+  ): PromptNote[] {
+    const all = this.promptNotes();
+    const changed = all.filter((x) => ids.includes(x.id));
+    for (const x of changed) {
+      x.status = status;
+      x.decided = now();
+      if (extra.text?.trim()) x.text = scrub(extra.text.trim()).slice(0, 600);
+      if (extra.note) x.note = extra.note;
+    }
+    if (changed.length) atomicWrite(this.path(LAYOUT.promptNotes), stringify(all));
+    return changed;
+  }
 
   followUps(): FollowUp[] {
     const p = this.path(LAYOUT.followUps);

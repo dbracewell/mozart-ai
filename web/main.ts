@@ -107,7 +107,7 @@ function Nav({ at }: { at: string }) {
       ? st?.needsYou.length
       : k === "learnings"
         ? st
-          ? st.followUpsOpen + st.learningsPending
+          ? st.followUpsOpen + st.learningsPending + st.promptNotesPending
           : 0
         : 0;
   return html`<nav class="side">

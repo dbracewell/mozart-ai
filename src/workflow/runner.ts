@@ -1,5 +1,6 @@
 // Runs one agent for the workflow and records it in the ledger: runs/R-xxxxxx/{run.json, prompt.md,
 // transcript.jsonl}, run.started / run.finished events, and learnings from the result block.
+import { notesFor, type RoleNotes } from "../memory/prompt-notes.ts";
 import { fileURLToPath } from "node:url";
 import { MCP_SERVER_NAME, PROPOSED_LEARNINGS } from "../memory/mcp.ts";
 import { learningTags } from "../memory/learnings.ts";
@@ -76,7 +77,10 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   };
   ledger.writeRun(record);
   writeFileSync(join(dir, "prompt.md"), spec.prompt);
-  if (spec.context) writeFileSync(join(dir, "context.json"), `${JSON.stringify(spec.context, null, 2)}\n`);
+  const notesUsed = notesFor(ledger, spec.agent.role).ids;
+  const context = { ...spec.context, ...(notesUsed.length ? { prompt_notes: notesUsed } : {}) };
+  if (Object.keys(context).length)
+    writeFileSync(join(dir, "context.json"), `${JSON.stringify(context, null, 2)}\n`);
   ledger.appendEvent("run.started", {
     run: id,
     story: spec.story,
@@ -94,14 +98,13 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   mkdirSync(tmp, { recursive: true });
   const activity = new ActivityLog(join(dir, "activity.jsonl"));
   const mcpConfig = memoryServerConfig(rt, spec, dir, id);
+  const notes = notesFor(ledger, spec.agent.role);
   const out = await runAgent(
     rt.adapterFor(spec.agent.harness),
     {
       cwd: spec.cwd,
       prompt: spec.prompt,
-      systemPrompt: mcpConfig
-        ? `${systemPromptFrom(spec.agent.prompt)}\n\n${MCP_ADVICE}`
-        : systemPromptFrom(spec.agent.prompt),
+      systemPrompt: composeSystemPrompt(spec.agent.prompt, notes, !!mcpConfig),
       mcpConfig,
       model: spec.agent.model,
       permissions: spec.agent.profile,
@@ -179,6 +182,11 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
 const MCP_ADVICE = `## Project memory tools
 
 You have the ${MCP_SERVER_NAME} tools: search_memory (learnings, review findings, earlier stories, decisions, design, files), get_story, get_decision and list_learnings. Search before working in an area you have not seen, or when a test or a reviewer surprises you. propose_learning records a fact the next engineer should know; it is reviewed at the end of the sprint.`;
+
+/** A role's system prompt: its instructions and the result contract, the project's approved notes, the memory tools. */
+export function composeSystemPrompt(promptPath: string, notes: RoleNotes, mcp: boolean): string {
+  return [systemPromptFrom(promptPath), notes.text, mcp ? MCP_ADVICE : ""].filter(Boolean).join("\n\n");
+}
 
 /** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
 function memoryServerConfig(rt: Runtime, spec: RoleRun, dir: string, runId: string): string | undefined {

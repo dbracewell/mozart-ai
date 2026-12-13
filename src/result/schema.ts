@@ -41,6 +41,12 @@ export const AgentResultSchema = z.object({
       }),
     )
     .default([]),
+  /** Scrum Master retro: notes to add to a role's prompt in this project, for the human to approve. */
+  prompt_notes: z
+    .array(z.object({ role: z.string(), text: z.string().max(600), reason: z.string().default("") }))
+    .default([]),
+  /** Scrum Master retro: approved prompt notes that no longer help. */
+  retire_notes: z.array(z.object({ id: z.string(), reason: z.string().default("") })).default([]),
 });
 
 export type AgentResult = z.infer<typeof AgentResultSchema>;

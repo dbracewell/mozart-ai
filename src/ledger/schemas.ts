@@ -233,6 +233,26 @@ export const LearningSchema = z.object({
 export type Learning = z.infer<typeof LearningSchema>;
 
 /**
+ * A note the retro proposes for one role's prompt in this project (E21). Approved by the human, it is
+ * appended to that role's system prompt; built-in prompts never change. In memory/prompt-notes.yaml.
+ */
+export const PromptNoteSchema = z.object({
+  id: z.string().regex(/^P-\d+$/),
+  role: z.string(),
+  text: z.string().max(600),
+  reason: z.string().default(""),
+  /** The retro run that proposed it. */
+  source: z.string(),
+  sprint: z.string().optional(),
+  status: z.enum(["pending", "approved", "rejected", "retired"]).default("pending"),
+  created: z.string(),
+  decided: z.string().optional(),
+  /** Why it was rejected or retired. */
+  note: z.string().optional(),
+});
+export type PromptNote = z.infer<typeof PromptNoteSchema>;
+
+/**
  * Something worth doing later: a finding from a passing review, or an engineer's follow-up.
  * Kept in .mozart/backlog/follow-ups.yaml; open ones are candidates for the next sprint's plan.
  */

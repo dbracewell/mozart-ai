@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
 import { Ledger } from "../../src/ledger/ledger.ts";
+import type { PromptNote } from "../../src/ledger/schemas.ts";
 import { LedgerIndex } from "../../src/ledger/index.ts";
 import { learningTags, overlap, similarLearning } from "../../src/memory/learnings.ts";
 import { ftsQuery, sections } from "../../src/memory/search.ts";
 import { Serve } from "../../src/server/serve.ts";
+import { runRetro } from "../../src/workflow/retro.ts";
+import { runRole } from "../../src/workflow/runner.ts";
 import { aboutOf, buildRepoMap, renderRepoMap, symbolsOf } from "../../src/memory/repo-map.ts";
 import { scrub } from "../../src/util/redact.ts";
 import { Engine } from "../../src/workflow/engine.ts";
@@ -393,5 +396,115 @@ describe("mozart-memory MCP server", () => {
         tags: ["S-001", "E-1", "src/", "mcp"],
       },
     ]);
+  });
+});
+
+describe("prompt notes", () => {
+  it("keeps the newest approved notes for a role within the cap", async () => {
+    const { roleNotes } = await import("../../src/memory/prompt-notes.ts");
+    const note = (
+      id: string,
+      role: string,
+      text: string,
+      status: PromptNote["status"] = "approved",
+    ): PromptNote => ({
+      id,
+      role,
+      text,
+      reason: "",
+      source: "R-1",
+      status,
+      created: "",
+    });
+    const r = roleNotes(
+      [
+        note("P-1", "engineer", "a".repeat(60)),
+        note("P-2", "tester", "for the tester"),
+        note("P-3", "engineer", "b".repeat(60)),
+        note("P-4", "engineer", "pending one", "pending"),
+        note("P-5", "engineer", "c".repeat(60)),
+      ],
+      "engineer",
+      130,
+    );
+    expect(r.ids).toEqual(["P-3", "P-5"]);
+    expect(r.dropped).toEqual(["P-1"]);
+    expect(r.text).toMatch(/^## Notes for this project\n\n.*\n- b{60}\n- c{60}$/);
+    expect(roleNotes([], "engineer")).toEqual({ text: "", ids: [], dropped: [] });
+  });
+
+  it("goes from the retro, through the human's approval, into the role's next system prompt; a later retro retires it", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "Run the retro for sprint-01",
+            once: true,
+            steps: [{ write: ".mozart/reports/sprint-01-retro.md", content: "# Retro\n" }],
+            final: RESULT_DONE({
+              prompt_notes: [
+                { role: "engineer", text: "Run the linter before finishing.", reason: "lint failed twice" },
+                { role: "astronaut", text: "Not a role here.", reason: "" },
+              ],
+            }),
+          },
+          {
+            when: "Run the retro for sprint-01",
+            steps: [],
+            final: RESULT_DONE({ retire_notes: [{ id: "P-1", reason: "lint is in the test command now" }] }),
+          },
+          // Plays only if the approved note reached the system prompt.
+          {
+            when: "Always run npm run lint before you finish",
+            steps: [],
+            final: RESULT_DONE({ summary: "saw the note" }),
+          },
+          eng("S-001"),
+        ],
+      },
+      [{ id: "S-001" }],
+      { project: { workflow: { retro: true } } },
+    );
+    expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
+    expect(p.ledger.promptNotes()).toMatchObject([
+      { id: "P-1", role: "engineer", status: "pending", reason: "lint failed twice", sprint: "sprint-01" },
+    ]);
+
+    const serve = new Serve(p.rt, p.team, { port: 0, engine: false });
+    await serve.start();
+    try {
+      const st = (await (await fetch(new URL("/api/state", serve.url))).json()) as {
+        promptNotesPending: number;
+      };
+      expect(st.promptNotesPending).toBe(1);
+      const res = await fetch(new URL("/api/prompt-notes", serve.url), {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-mozart-token": serve.token },
+        body: JSON.stringify({
+          approve: ["P-1"],
+          text: { "P-1": "Always run npm run lint before you finish." },
+        }),
+      });
+      expect(((await res.json()) as { message: string }).message).toBe("Approved 1, rejected 0, retired 0.");
+    } finally {
+      await serve.close();
+    }
+    expect(p.ledger.promptNotes()[0]).toMatchObject({
+      status: "approved",
+      text: "Always run npm run lint before you finish.",
+    });
+
+    const engineer = p.team.agents.find((a) => a.role === "engineer")!;
+    const run = await runRole(p.rt, { kind: "implement", agent: engineer, cwd: p.repo, prompt: "Anything." });
+    expect(run.result.agentResult?.summary).toBe("saw the note");
+    expect(JSON.parse(readFileSync(join(p.ledger.runDir(run.record.id), "context.json"), "utf8"))).toEqual({
+      prompt_notes: ["P-1"],
+    });
+
+    await runRetro(p.rt, p.team, p.ledger.currentSprint()!);
+    expect(p.ledger.promptNotes()[0]).toMatchObject({
+      status: "retired",
+      note: "lint is in the test command now",
+    });
   });
 });

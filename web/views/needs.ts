@@ -227,8 +227,11 @@ function Next({ st }: { st: DashboardState }) {
 
 // htm drops whitespace that spans a line break, so sentences are built as strings.
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const reviewLine = (st: DashboardState) =>
-  `${plural(st.followUpsOpen, "open follow-up")} and ${plural(st.learningsPending, "pending learning")}`;
+export const reviewLine = (st: DashboardState): string => {
+  const parts = [plural(st.followUpsOpen, "open follow-up"), plural(st.learningsPending, "pending learning")];
+  if (st.promptNotesPending) parts.unshift(plural(st.promptNotesPending, "prompt note") + " to approve");
+  return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+};
 
 export function NeedsYou() {
   const { state: st, seenAt } = useStore();
@@ -245,7 +248,7 @@ export function NeedsYou() {
     }
     <${Next} st=${st} />
     ${
-      st.followUpsOpen || st.learningsPending
+      st.followUpsOpen || st.learningsPending || st.promptNotesPending
         ? html`<p class="muted">${reviewLine(st)}: <a href="#/learnings">review them</a>.</p>`
         : null
     }

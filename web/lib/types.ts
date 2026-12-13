@@ -203,6 +203,7 @@ export interface DashboardState {
   metrics: Metrics;
   followUpsOpen: number;
   learningsPending: number;
+  promptNotesPending: number;
   budget: { perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
   lastSeq: number;
 }
@@ -303,4 +304,17 @@ export interface SearchHit {
   tags: string[];
   story?: string;
   score: number;
+}
+
+export interface PromptNote {
+  id: string;
+  role: string;
+  text: string;
+  reason: string;
+  source: string;
+  sprint?: string;
+  status: "pending" | "approved" | "rejected" | "retired";
+  created: string;
+  decided?: string;
+  note?: string;
 }

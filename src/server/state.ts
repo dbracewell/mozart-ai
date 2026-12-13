@@ -89,6 +89,7 @@ export interface DashboardState {
   metrics: Metrics;
   followUpsOpen: number;
   learningsPending: number;
+  promptNotesPending: number;
   budget: { perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
   lastSeq: number;
 }
@@ -216,6 +217,7 @@ export function buildState(
     metrics,
     followUpsOpen: ledger.followUps().filter((u) => u.status === "open").length,
     learningsPending: ledger.learnings().filter((l) => l.status === "pending").length,
+    promptNotesPending: ledger.promptNotes().filter((n) => n.status === "pending").length,
     budget: {
       perSprintUsd: project.budget.per_sprint_usd,
       perStoryUsd: project.budget.per_story_usd,

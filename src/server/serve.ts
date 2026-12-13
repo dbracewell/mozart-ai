@@ -373,6 +373,38 @@ export class Serve {
       if (rej.length) this.ledger.setLearningStatus(rej, "rejected", { reason: "rejected by the human" });
       return `Accepted ${acc.length}, rejected ${rej.length}.`;
     },
+    "prompt-notes": (b) => {
+      const text = (b.text && typeof b.text === "object" ? b.text : {}) as Record<string, unknown>;
+      const pending = new Set(
+        this.ledger
+          .promptNotes()
+          .filter((n) => n.status === "pending")
+          .map((n) => n.id),
+      );
+      const approved = new Set(
+        this.ledger
+          .promptNotes()
+          .filter((n) => n.status === "approved")
+          .map((n) => n.id),
+      );
+      const acc = strs(b.approve).filter((id) => pending.has(id));
+      const rej = strs(b.reject).filter((id) => pending.has(id));
+      const ret = strs(b.retire).filter((id) => approved.has(id));
+      for (const id of acc) {
+        const t = typeof text[id] === "string" ? (text[id] as string) : undefined;
+        this.ledger.setPromptNoteStatus([id], "approved", { text: t });
+        this.ledger.appendEvent("prompt_note.approved", { data: { id, edited: !!t } });
+      }
+      if (rej.length) {
+        this.ledger.setPromptNoteStatus(rej, "rejected", { note: "rejected by the human" });
+        this.ledger.appendEvent("prompt_note.rejected", { data: { ids: rej } });
+      }
+      if (ret.length) {
+        this.ledger.setPromptNoteStatus(ret, "retired", { note: "retired by the human" });
+        this.ledger.appendEvent("prompt_note.retired", { data: { ids: ret } });
+      }
+      return `Approved ${acc.length}, rejected ${rej.length}, retired ${ret.length}.`;
+    },
     chat: (b) => {
       const text = typeof b.text === "string" && b.text.trim() ? b.text.trim() : undefined;
       if (!text && b.wrapUp !== true && this.chat.state()?.turns) throw new CommandError("text is required");
@@ -454,6 +486,7 @@ export class Serve {
         }
       }
       if (path === "/api/follow-ups") return send(res, 200, this.ledger.followUps());
+      if (path === "/api/prompt-notes") return send(res, 200, this.ledger.promptNotes());
       const file = staticFile(path);
       if (file) {
         res.writeHead(200, { "content-type": file.type, "cache-control": "no-cache" });

@@ -2,7 +2,7 @@
 // follow-ups (review findings kept for later).
 import { useEffect, useState } from "preact/hooks";
 import { ago } from "../lib/format.ts";
-import type { FollowUp, Learning, SearchHit } from "../lib/types.ts";
+import type { FollowUp, Learning, PromptNote, SearchHit } from "../lib/types.ts";
 import { command, config, getJson, useStore } from "../store.ts";
 import { Empty, html, Section, StoryLink } from "../ui.ts";
 
@@ -68,15 +68,102 @@ function Search() {
   <//>`;
 }
 
+function PromptNotes({
+  notes,
+  showAll,
+  act,
+}: {
+  notes: PromptNote[];
+  showAll: boolean;
+  act: (cmd: string, body: Record<string, unknown>) => Promise<void>;
+}) {
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const ro = config.readOnly;
+  const shown = notes.filter((n) => showAll || n.status === "pending" || n.status === "approved");
+  const role = (r: string) => r.replaceAll("_", " ");
+  return html`<${Section}
+    title="Prompt notes"
+    aside=${html`<span class="muted small">The retro proposes them; approved ones are added to that role's prompt in this project.</span>`}
+  >
+    ${
+      shown.length
+        ? html`<table class="tbl">
+            <tbody>
+              ${shown.map(
+                (n) =>
+                  html`<tr>
+                    <td class="nowrap">
+                      <b>${n.id}</b>
+                      <div class="muted small">${role(n.role)}</div>
+                    </td>
+                    <td>
+                      ${
+                        n.status === "pending" && !ro
+                          ? html`<textarea
+                              rows="2"
+                              value=${edits[n.id] ?? n.text}
+                              onInput=${(e: Event) => setEdits({ ...edits, [n.id]: (e.target as HTMLTextAreaElement).value })}
+                            ></textarea>`
+                          : html`<div>${n.text}</div>`
+                      }
+                      <div class="muted small">
+                        ${n.reason ? `Why: ${n.reason}` : ""}${n.sprint ? ` · ${n.sprint} retro` : ""}${n.note ? ` · ${n.note}` : ""}
+                      </div>
+                    </td>
+                    <td class="nowrap">
+                      ${
+                        ro
+                          ? html`<span class="muted">${n.status}</span>`
+                          : n.status === "pending"
+                            ? html`<button
+                                  class="btn small"
+                                  onClick=${() =>
+                                    act("prompt-notes", {
+                                      approve: [n.id],
+                                      ...(edits[n.id] !== undefined && edits[n.id] !== n.text
+                                        ? { text: { [n.id]: edits[n.id] } }
+                                        : {}),
+                                    })}
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  class="btn ghost small"
+                                  onClick=${() => act("prompt-notes", { reject: [n.id] })}
+                                >
+                                  Reject
+                                </button>`
+                            : n.status === "approved"
+                              ? html`<span class="muted">approved</span>
+                                  <button
+                                    class="btn ghost small"
+                                    onClick=${() => act("prompt-notes", { retire: [n.id] })}
+                                  >
+                                    Retire
+                                  </button>`
+                              : html`<span class="muted">${n.status}</span>`
+                      }
+                    </td>
+                  </tr>`,
+              )}
+            </tbody>
+          </table>`
+        : html`<${Empty}>No prompt notes yet. The retro proposes them at the end of a sprint.<//>`
+    }
+  <//>`;
+}
+
 export function Learnings() {
   const { state: st } = useStore();
   const [learnings, setLearnings] = useState<Learning[]>([]);
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
+  const [notes, setNotes] = useState<PromptNote[]>([]);
   const [showAll, setShowAll] = useState(false);
   const seq = st?.lastSeq;
   const load = () => {
     void getJson<Learning[]>("/api/learnings").then(setLearnings);
     void getJson<FollowUp[]>("/api/follow-ups").then(setFollowUps);
+    void getJson<PromptNote[]>("/api/prompt-notes").then(setNotes);
   };
   useEffect(load, [seq]);
   const act = async (cmd: string, body: Record<string, unknown>) => {
@@ -94,6 +181,7 @@ export function Learnings() {
       >
     </div>
     <${Search} />
+    <${PromptNotes} notes=${notes} showAll=${showAll} act=${act} />
     <${Section}
       title="Follow-ups"
       aside=${html`<span class="muted small">Findings from passing reviews. Open ones are offered when the next sprint is planned.</span>`}
