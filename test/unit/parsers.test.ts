@@ -96,9 +96,17 @@ describe("argument mapping", () => {
   it("claude planner restricts tools", () => {
     const a = claudeArgs({ ...base, permissions: PROFILES.planner, resumeSessionId: "s", budgetUsd: 0.5 });
     expect(a).toEqual(
-      expect.arrayContaining(["--permission-mode", "default", "Write(.mozart/product/**)", "--resume", "s"]),
+      expect.arrayContaining([
+        "--permission-mode",
+        "default",
+        "Edit(//r/.mozart/product/**)",
+        "--resume",
+        "s",
+      ]),
     );
     expect(a).not.toContain("Bash");
+    // Write(...) rules are never matched by Claude Code; Edit rules cover every file tool.
+    expect(a.some((x) => x.startsWith("Write("))).toBe(false);
     expect(a.slice(-2)).toEqual(["--max-budget-usd", "0.5"]);
   });
   it("claude engineer gets edits and Bash", () => {

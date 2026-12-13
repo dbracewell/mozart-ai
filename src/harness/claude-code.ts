@@ -5,7 +5,7 @@
 //   {type:"user",message:{content:[{type:"tool_result",tool_use_id,is_error}]}}
 //   {type:"rate_limit_event",...}
 //   {type:"result",subtype:"success"|"error_*",is_error,result,session_id,total_cost_usd,usage,errors?}
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, posix, relative } from "node:path";
 import { estimateCost, type TokenCounts } from "./pricing.ts";
 import { execProbe, firstVersion, versionNote, type TestedRange } from "./probe.ts";
 import { spawnRun } from "./process.ts";
@@ -159,9 +159,14 @@ export const SAFE_COMMANDS = [
  * `commands`, Bash is limited to those command prefixes plus git and safe read-only tools; without,
  * Bash is unrestricted (Phase 0 behaviour).
  */
-export function claudePermissionArgs(p: PermissionProfile, commands?: string[]): string[] {
+export function claudePermissionArgs(p: PermissionProfile, commands?: string[], cwd?: string): string[] {
   if (p.name === "planner") {
-    const writes = p.writePaths.flatMap((g) => [`Write(${g})`, `Edit(${g})`]);
+    // Edit rules cover every file tool (Write rules are ignored). A relative rule is resolved against
+    // the session's current directory, which moves when the agent runs `cd` in Bash, so anchor each
+    // glob at the run's cwd: `//abs/path/**` is Claude Code's syntax for an absolute path.
+    const writes = p.writePaths.map(
+      (g) => `Edit(${cwd ? `/${posix.join(cwd.replaceAll("\\", "/"), g)}` : g})`,
+    );
     // In print mode, tools not allowed here are denied rather than prompted.
     return ["--permission-mode", "default", "--allowedTools", "Read", "Grep", "Glob", ...writes];
   }
@@ -182,7 +187,7 @@ export function claudeArgs(req: RunRequest): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
-    ...claudePermissionArgs(req.permissions, req.allowedCommands),
+    ...claudePermissionArgs(req.permissions, req.allowedCommands, req.cwd),
   ];
   if (req.model) args.push("--model", req.model);
   if (req.systemPrompt) args.push("--append-system-prompt", req.systemPrompt);
