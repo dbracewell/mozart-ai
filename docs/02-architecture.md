@@ -49,7 +49,7 @@
 | **Web dashboard** | Local web app (localhost) showing board, DAG, activity, reports, approvals, PM chat |
 | **Workflow engine** | Drives project and story state machines (see 04-workflow) |
 | **Scheduler** | Computes ready stories from the DAG, assigns to free agents, enforces concurrency and budget |
-| **Context broker** | Builds each agent's prompt package: role instructions, story, linked design/ADRs, relevant memory, prior attempts, repo map |
+| **Context broker** | Builds each agent's prompt package: role instructions, story, linked design/ADRs, relevant memory, prior attempts, repo map. A design over its cap is sent as an outline plus the story's sections in full (`src/context/design.ts`: cited `§N.N`, its epic, its areas, testing), with the full file's path |
 | **Team registry** | Loads team YAML, resolves role to harness + model + permissions |
 | **Policy and gates** | Approval gates, retry limits, budget stops, allowed commands per role |
 | **Reporter** | Metrics projections, PM report generation, notifications |

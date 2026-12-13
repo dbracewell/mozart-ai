@@ -66,6 +66,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - Reviewer: reviews code quality.
 - Any `fail` → story returns to `changes_requested` with findings attached; the same engineer (with prior context) gets a fix run. After `max_review_cycles` (default 2) → escalate to SM, then human.
 - Phase 2: findings from a *passing* review are kept. When the story merges they go to `.mozart/backlog/follow-ups.yaml` (story, role, finding, `open`), appear in `status`, the report and the dashboard, and are candidates for the next sprint's plan.
+- Phase 3: a story's reviews run in parallel. The one reviewer that may write (the tester) works in the story's worktree. Reviewers on the read-only `auditor` profile (the security engineer, by default) each get a detached worktree at the story's head (`.worktrees/<id>--<role>`), so the write check sees only their own changes; it is removed after the run, and on recovery. Passing findings that another story in the sprint covers should not become follow-ups: the implement prompt lists the sprint's other stories, and in `plan --next` the SM closes follow-ups that merged work addressed (`follow_ups_closed`, status `done` with the reason).
 - Phase 1: reviews of one story run one after another (reviews of different stories run in parallel). Mozart commits the tests a reviewer adds and re-runs the suite before accepting a `pass`. A review run that errors twice escalates the story. After `max_review_cycles` the story goes straight to the human.
 
 ## Phase 5 - Merge

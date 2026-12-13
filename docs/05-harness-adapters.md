@@ -69,6 +69,7 @@ Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both bu
 | `planner` | read repo, write only `.mozart/<area>/` | `--permission-mode plan`-like + `--allowedTools Read,Grep,Glob,Write(.mozart/**)` | `--sandbox read-only` + write via result block (Mozart writes files) | `--mode accept-edits --sandbox` + a "no shell" note in the prompt; writes enforced by worktree diff |
 | `engineer` | edit worktree, run build/test | `--permission-mode acceptEdits` + `--allowedTools "Bash(npm test:*)"...` | `--sandbox workspace-write` | `--mode auto --sandbox` (accept-edits refuses all shell commands) |
 | `reviewer` | read, run tests/scanners, write tests | similar to engineer, narrower | `--sandbox workspace-write` | as engineer; writes enforced by worktree diff |
+| `auditor` (Phase 3) | read, run tests/scanners, write nothing; works in its own detached copy of the story's worktree, so it can run beside the tester | Read/Grep/Glob + the Bash allow-list, mode `default` (no file tools) | `--sandbox read-only` | as engineer; any write is a violation |
 
 Where a harness cannot restrict writes precisely, Mozart enforces after the fact: it diffs the worktree and rejects the run if files outside the allowed paths changed.
 
@@ -116,6 +117,11 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
 - **Rate limits** are recognised from the error text and reported as `rate_limited`: the scheduler pauses that harness (60 s, doubling, at most 15 min) and does not count an attempt.
 - **agy** sometimes refuses a `ReadFile` (the refusal carries no path); the review run fails and the scheduler's retry passes (2 of 23 agy runs in the exit run).
 - **Tested versions.** Claude Code 2.1.x and agy 1.5.x; `probe` notes when the installed version is outside the range.
+
+## Phase 3 notes (observed 2026-12-13)
+
+- **agy's sandbox cannot allow loopback sockets.** In `auto --sandbox` mode, `node` listening on 127.0.0.1 fails with `EPERM` (reproduced with a one-line probe). `--settings` accepts only known `settings.json` keys. The only sandbox ones are `enableTerminalSandbox` and `sandboxProxy` (an HTTP proxy for outbound requests), and neither permits a local listener. The binary has an internal `sandbox_allow_network` user setting, but `--settings` rejects it. Running without `--sandbox` would leave `auto` mode with no command checks, so Mozart keeps the sandbox. Tests that start a local server must run in a role on Claude Code (the tester, by default) or be marked as unrunnable in the review. Security reviews on agy read the code and run the other tests.
+- **Tool advice for every role.** Every system prompt now says to write files with Write/Edit (not heredocs, `echo >`, `sed -i`), to read with the read tools, and not to `cd` (`TOOL_ADVICE` in `src/roles.ts`). These are the forms both harnesses' checks refused in the Phase 2 exit run.
 
 ## Phase 2 notes (observed 2026-12-13)
 

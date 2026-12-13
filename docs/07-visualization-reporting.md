@@ -67,3 +67,5 @@ Report triggers: end of sprint, milestone reached, gate pending, escalation, dai
 - Retry and escalation counts by role and harness.
 - Cost per story / point, by harness and model.
 - Agent utilization and parallelism achieved vs. possible (from DAG width).
+
+Phase 3 made the sprint numbers per sprint. Interventions and approvals are counted from the previous sprint's end, with the project total beside them. **Planning cost** is the PM, design and backlog runs between the previous sprint's end and this one's start, shown next to the sprint cost. Parallelism counts implement runs only: overlapping reviews had inflated it. The Costs view's sprint table has interventions and planning cost columns, and its most-expensive-stories table shows the current sprint. In the dashboard, the next step names its buttons and pages instead of CLI commands (`nextStep(…, {ui: true})`). In the plan graph, edges that skip a wave run along a gap between rows instead of behind the cards.
