@@ -71,6 +71,8 @@ export const StorySchema = z.object({
   risk: z.enum(["low", "medium", "high"]).default("low"),
   /** Stories this one may overlap with by `areas`, accepted by the SM without an ordering dependency. */
   accepted_risks: z.array(StoryIdSchema).default([]),
+  /** Follow-up ids (U-n) this story addresses. */
+  follow_ups: z.array(z.string()).default([]),
   status: z.enum(STORY_STATUSES).default("draft"),
   assignee: z.string().optional(),
   branch: z.string().optional(),
@@ -118,6 +120,8 @@ export const SprintSchema = z.object({
   status: z.enum(["planned", "started", "done"]).default("planned"),
   started_at: z.string().optional(),
   finished_at: z.string().optional(),
+  /** Unfinished stories from the previous sprint that this one took over. */
+  carried_over: z.array(z.string()).default([]),
 });
 export type Sprint = z.infer<typeof SprintSchema>;
 

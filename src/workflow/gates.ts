@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { ProjectConfig } from "../config/project.ts";
 import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
+import type { MozartEvent } from "../ledger/schemas.ts";
 
 export type GateName = "features" | "design" | "sprint";
 
@@ -27,7 +28,21 @@ export interface GateStatus {
   designApprovalRequired: boolean;
   designApproved: boolean;
   planReady: boolean;
+  /** The current sprint was approved (G3) after it was last planned. Independent of later feature changes. */
   sprintApproved: boolean;
+  sprintDone: boolean;
+}
+
+function sprintApproved(evs: MozartEvent[], id: string, project: ProjectConfig): boolean {
+  if (project.workflow.gates.sprint_start === "auto") return true;
+  let planned = -1;
+  let approved = -1;
+  evs.forEach((e, i) => {
+    if (e.data?.sprint !== id) return;
+    if (e.type === "plan.ready") planned = i;
+    if (e.type === "sprint.approved") approved = i;
+  });
+  return approved > planned;
 }
 
 export function designApprovalRequired(ledger: Ledger, project: ProjectConfig): boolean {
@@ -60,13 +75,8 @@ export function gateStatus(ledger: Ledger, project: ProjectConfig): GateStatus {
     designApprovalRequired: designDrafted && designApprovalRequired(ledger, project),
     designApproved: designDrafted && lastIndex(ledger, "design.approved") > iDesign,
     planReady,
-    sprintApproved:
-      planReady &&
-      !!sprint &&
-      (project.workflow.gates.sprint_start === "auto" ||
-        evs.some(
-          (e) => e.type === "sprint.approved" && e.data?.sprint === sprint.id && evs.indexOf(e) > iPlan,
-        )),
+    sprintApproved: !!sprint && sprintApproved(evs, sprint.id, project),
+    sprintDone: sprint?.status === "done",
   };
 }
 
@@ -90,6 +100,8 @@ export function approve(ledger: Ledger, project: ProjectConfig, gate: GateName):
       : "Design approved (G2). Next: `mozart plan` to write the backlog.";
   }
   if (!st.planReady) throw new GateError("there is no sprint plan yet: run `mozart plan`");
+  if (st.sprintDone)
+    throw new GateError("the current sprint is done: plan the next one with `mozart plan --next`");
   if (st.designApprovalRequired && !st.designApproved)
     throw new GateError("the design has high-risk epics and needs approval first: `mozart approve design`");
   const sprint = ledger.currentSprint()!;

@@ -100,7 +100,8 @@ export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team)
 
   const acceptedRisks: BacklogCheck["acceptedRisks"] = [];
   const byId = new Map(stories.map((s) => [s.id, s]));
-  for (const r of conflictRisks(stories)) {
+  // Finished stories are merged: overlapping with them cannot conflict any more.
+  for (const r of conflictRisks(stories.filter((x) => !["done", "merged", "cancelled"].includes(x.status)))) {
     const accepted =
       byId.get(r.a)?.accepted_risks.includes(r.b) || byId.get(r.b)?.accepted_risks.includes(r.a);
     if (accepted) acceptedRisks.push(r);
@@ -144,14 +145,59 @@ export function normalizeStories(
   return warnings;
 }
 
-export function planSprint(ledger: Ledger, check: BacklogCheck): Sprint {
-  const ids = check.stories.map((s) => s.id).sort(byNaturalId);
+const FINISHED: Story["status"][] = ["done", "merged", "cancelled"];
+
+function nextSprintId(prev: Sprint | undefined): string {
+  if (!prev) return "sprint-01";
+  if (prev.status === "planned") return prev.id; // re-planned before it started
+  const n = Number(prev.id.match(/(\d+)$/)?.[1] ?? 0) + 1;
+  return `sprint-${String(n).padStart(2, "0")}`;
+}
+
+/**
+ * Writes the next sprint: the unfinished stories, by wave, up to `workflow.sprint_points` (a story
+ * comes in only with its unfinished dependencies). The previous sprint, if it started, is closed and
+ * its unfinished stories are carried over.
+ */
+export function planSprint(ledger: Ledger, project: ProjectConfig): Sprint {
+  const prev = ledger.currentSprint();
+  const all = ledger.stories();
+  const pool = all.filter((s) => !FINISHED.includes(s.status));
+  const inPool = new Set(pool.map((s) => s.id));
+  const graph = analyzeGraph(
+    pool.map((s) => ({
+      id: s.id,
+      estimate: s.estimate,
+      depends_on: s.depends_on.filter((d) => inPool.has(d)),
+    })),
+  );
+  const byId = new Map(pool.map((s) => [s.id, s]));
+  const cap = project.workflow.sprint_points;
+  const chosen = new Set<string>();
+  let points = 0;
+  for (const id of graph.waves.flat()) {
+    const st = byId.get(id)!;
+    const depsIn = st.depends_on.filter((d) => inPool.has(d)).every((d) => chosen.has(d));
+    if (!depsIn || (chosen.size && points + st.estimate > cap)) continue;
+    chosen.add(id);
+    points += st.estimate;
+  }
+  const waves = graph.waves.map((w) => w.filter((id) => chosen.has(id))).filter((w) => w.length);
+  const id = nextSprintId(prev);
+  const carried = prev && prev.id !== id ? prev.stories.filter((x) => chosen.has(x)) : [];
+  if (prev && prev.id !== id && prev.status !== "done") {
+    prev.status = "done";
+    prev.finished_at = new Date().toISOString();
+    ledger.writeSprint(prev);
+    ledger.appendEvent("sprint.closed", { data: { sprint: prev.id, carried_over: carried } });
+  }
   const sprint = SprintSchema.parse({
-    id: "sprint-01",
-    stories: ids,
-    waves: check.waves,
-    points: check.stories.reduce((n, s) => n + s.estimate, 0),
+    id,
+    stories: [...chosen].sort(byNaturalId),
+    waves,
+    points,
     status: "planned",
+    carried_over: carried,
   });
   ledger.writeSprint(sprint);
   return sprint;

@@ -92,9 +92,13 @@ export class Engine {
   async run(): Promise<EngineSummary> {
     const gates = gateStatus(this.ledger, this.project);
     const sprint = this.ledger.currentSprint();
-    if (!sprint || !gates.planReady)
-      return this.summary("not_ready", "There is no sprint plan: run `mozart plan`.");
-    if (gates.designApprovalRequired && !gates.designApproved)
+    if (!sprint) return this.summary("not_ready", "There is no sprint plan: run `mozart plan`.");
+    if (sprint.status === "done")
+      return this.summary(
+        "not_ready",
+        `${sprint.id} is done: plan the next sprint (\`mozart plan --next\`).`,
+      );
+    if (sprint.status === "planned" && gates.designApprovalRequired && !gates.designApproved)
       return this.summary("not_ready", "The design needs approval: `mozart approve design` (G2).");
     if (!gates.sprintApproved)
       return this.summary("not_ready", "The sprint is not approved: `mozart approve sprint` (G3).");
@@ -128,7 +132,7 @@ export class Engine {
 
     const all = [...this.stories.values()];
     const done = all.every((s) => TERMINAL.includes(s.status));
-    if (done && sprint.status !== "done" && !this.stopping && this.project.workflow.retro) {
+    if (done && !this.stopping && this.project.workflow.retro) {
       this.log(`Sprint ${sprint.id} is done: the Scrum Master is running the retro...`);
       const r = await runRetro(this.rt, this.team, sprint);
       this.log(
@@ -137,7 +141,7 @@ export class Engine {
           : `The retro failed (${r.error}); learnings stay pending.`,
       );
     }
-    if (done && sprint.status !== "done") {
+    if (done) {
       sprint.status = "done";
       sprint.finished_at = now();
       this.ledger.writeSprint(sprint);

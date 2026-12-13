@@ -245,6 +245,11 @@ export class Ledger {
     atomicWrite(this.sprintPath(s.id), stringify(SprintSchema.parse(s)));
   }
 
+  /** All sprints, oldest first. */
+  sprints(): Sprint[] {
+    return yamlIds(this.path(LAYOUT.sprints)).map((id) => readYaml(this.sprintPath(id), SprintSchema));
+  }
+
   /** The latest sprint, if any. */
   currentSprint(): Sprint | undefined {
     const ids = yamlIds(this.path(LAYOUT.sprints));

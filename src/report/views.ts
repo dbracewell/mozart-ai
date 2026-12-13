@@ -15,11 +15,17 @@ export function nextStep(ledger: Ledger, project: ProjectConfig): string | undef
     return g.featuresChangedSinceApproval
       ? "features.md changed since approval: review it and `mozart approve features` (G1)."
       : "Review .mozart/product/features.md, then `mozart approve features` (G1).";
-  if (!g.planReady) return "Plan the work: `mozart plan`.";
+  if (sprint?.status === "started" && g.sprintApproved)
+    return g.planReady
+      ? "`mozart run` to work on the sprint."
+      : `\`mozart run\` to finish ${sprint.id}; the changed features are planned with \`mozart plan --next\`.`;
+  if (sprint?.status === "done" && g.planReady)
+    return `${sprint.id} is done: \`mozart report\` for the PM's report; to go on, change the features (\`mozart chat pm\`) or \`mozart plan --next\` for the open follow-ups.`;
+  if (!g.planReady)
+    return sprint ? "Plan the next sprint: `mozart plan --next`." : "Plan the work: `mozart plan`.";
   if (g.designApprovalRequired && !g.designApproved)
     return "Review the high-risk design, then `mozart approve design` (G2).";
   if (!g.sprintApproved) return "Review the plan (`mozart plan --show`), then `mozart approve sprint` (G3).";
-  if (sprint?.status === "done") return "The sprint is done: `mozart report` for the PM's status report.";
   return "`mozart run` to work on the sprint.";
 }
 
@@ -40,9 +46,9 @@ export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metr
   const engineUp = !!lock;
   const needs = needsYou(stories);
   const st = metrics;
-  if (st.sprint && project.budget.per_sprint_usd && st.cost.totalUsd >= project.budget.per_sprint_usd)
+  if (st.sprint && project.budget.per_sprint_usd && st.sprintCostUsd >= project.budget.per_sprint_usd)
     needs.push(
-      `The sprint budget is used up ($${st.cost.totalUsd.toFixed(2)} of $${project.budget.per_sprint_usd}): raise budget.per_sprint_usd to continue`,
+      `The sprint budget is used up ($${st.sprintCostUsd.toFixed(2)} of $${project.budget.per_sprint_usd}): raise budget.per_sprint_usd to continue`,
     );
   return {
     next: needs.length ? undefined : nextStep(ledger, project),
@@ -65,7 +71,11 @@ export function renderStatus(v: StatusView): string {
       .filter(([, n]) => n > 0)
       .map(([k, n]) => `${k} ${n}`);
     lines.push(`Stories: ${active.join(", ")}`);
-    lines.push(`Cost: ${fmtCost(m)}`);
+    lines.push(`Cost: $${m.sprintCostUsd.toFixed(2)} this sprint; project ${fmtCost(m)}`);
+    const p = m.projections;
+    if (p.forecastFinish)
+      lines.push(`Forecast: done around ${new Date(p.forecastFinish).toLocaleString()} at the current rate`);
+    if (p.velocity !== undefined) lines.push(`Velocity: ${p.velocity.toFixed(1)} points per sprint`);
   } else lines.push("No sprint yet.");
   if (v.running.length) {
     lines.push("\nRunning now:");
@@ -132,7 +142,16 @@ export function renderMetricsTable(m: Metrics): string {
     ["Merge conflicts", String(m.conflicts)],
     ["Parallel runs (achieved / widest wave)", `${m.parallelism.achieved} / ${m.parallelism.possible}`],
     ["Human interventions beyond gates", String(m.interventions)],
-    ["Cost", fmtCost(m)],
+    ["Cost this sprint", `$${m.sprintCostUsd.toFixed(2)}`],
+    ["Cost, project", fmtCost(m)],
+    [
+      "Cost per point",
+      m.projections.costPerPoint === undefined ? "-" : `$${m.projections.costPerPoint.toFixed(2)}`,
+    ],
+    [
+      "Velocity (points per finished sprint)",
+      m.projections.velocity === undefined ? "-" : m.projections.velocity.toFixed(1),
+    ],
   ];
   const table = ["| Metric | Value |", "|---|---|", ...rows.map(([k, v]) => `| ${k} | ${v} |`)];
   const agg = (title: string, xs: Metrics["byRole"]) =>
@@ -147,5 +166,17 @@ export function renderMetricsTable(m: Metrics): string {
           ),
         ]
       : [];
-  return [...table, ...agg("Role", m.byRole), ...agg("Harness", m.byHarness)].join("\n");
+  const sprints =
+    m.projections.sprints.length > 1
+      ? [
+          "",
+          "| Sprint | Status | Points done / planned | Carried over | Cost | Time |",
+          "|---|---|---|---|---|---|",
+          ...m.projections.sprints.map(
+            (x) =>
+              `| ${x.id} | ${x.status} | ${x.pointsDone} / ${x.points} | ${x.carriedOver} | $${x.costUsd.toFixed(2)} | ${fmtDuration(x.durationMs)} |`,
+          ),
+        ]
+      : [];
+  return [...table, ...sprints, ...agg("Role", m.byRole), ...agg("Harness", m.byHarness)].join("\n");
 }

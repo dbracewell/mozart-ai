@@ -95,7 +95,7 @@ export async function writeReport(
       warning = `the PM could not write the narrative (${failureText(res)}); the report has the numbers only`;
   }
   const title = `# Status - ${m.sprint?.id ?? "no sprint"} (${date})`;
-  const headline = `**Overall:** ${overall(m, blocked)} · ${m.storiesDone}/${m.storiesTotal} stories done · ${blocked} blocked or escalated · cost ${fmtCost(m)} (sprint budget $${rt.project.budget.per_sprint_usd})`;
+  const headline = `**Overall:** ${overall(m, blocked)} · ${m.storiesDone}/${m.storiesTotal} stories done · ${blocked} blocked or escalated · $${m.sprintCostUsd.toFixed(2)} of the $${rt.project.budget.per_sprint_usd} sprint budget · project ${fmtCost(m)}`;
   const body = [
     title,
     headline,

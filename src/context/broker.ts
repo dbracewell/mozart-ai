@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ProjectConfig } from "../config/project.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
-import type { Epic, Story, StoryNote } from "../ledger/schemas.ts";
+import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
 
 /** Characters per section (roughly 4 characters per token). */
 export const CAPS = {
@@ -214,23 +214,67 @@ export class ContextBroker {
     ]);
   }
 
-  designTask(): string {
+  designTask(update = false): string {
     const c = this.project.commands;
     return join2([
       `Project: ${this.project.project}.`,
-      "The human approved the features in .mozart/product/features.md. Write the technical design, ADRs, epics and .mozart/design/commands.yaml as your instructions describe.",
+      update
+        ? "The human changed and re-approved .mozart/product/features.md after the current design was written, and part of the product is already built (see the merged stories below). Update the design for what is new or changed: edit architecture.md, add ADRs for new decisions, and add new epics (continue the E- numbering; leave existing epics as they are unless a feature changed them). Do not redesign what is built unless a feature requires it."
+        : "The human approved the features in .mozart/product/features.md. Write the technical design, ADRs, epics and .mozart/design/commands.yaml as your instructions describe.",
+      update ? section("Already built", this.builtSummary()) : "",
       c.test
         ? `The project's configured test command is \`${c.test}\`; keep it unless the design needs a different one.`
         : "No test command is configured yet: choose one in commands.yaml.",
     ]);
   }
 
-  backlogTask(reviewRoles: string[]): string {
-    return join2([
-      `Project: ${this.project.project}. Write the backlog for all epics in .mozart/backlog/epics/.`,
+  /** One line per finished story: what exists in the code already. */
+  private builtSummary(): string {
+    const done = this.ledger.stories().filter((s) => s.status === "done");
+    return cap(
+      done.map((s) => `- ${s.id} ${s.title}${s.summary ? `: ${s.summary}` : ""}`).join("\n") ||
+        "Nothing yet.",
+      CAPS.dependencies,
+      "built stories",
+    );
+  }
+
+  backlogTask(reviewRoles: string[], next?: { nextId: string; followUps: FollowUp[] }): string {
+    const rules = [
       `- Story estimates must be at most ${this.project.workflow.max_story_points} points.`,
       `- Review roles available for \`needs\`: ${reviewRoles.length ? reviewRoles.join(", ") : "none (leave needs empty)"}.`,
-      `- Number stories S-001, S-002, ... and write one file per story in .mozart/backlog/stories/.`,
+    ];
+    if (!next)
+      return join2([
+        `Project: ${this.project.project}. Write the backlog for all epics in .mozart/backlog/epics/.`,
+        [
+          ...rules,
+          `- Number stories S-001, S-002, ... and write one file per story in .mozart/backlog/stories/.`,
+        ].join("\n"),
+      ]);
+    const stories = this.ledger.stories();
+    const open = stories.filter((s) => !["done", "merged", "cancelled"].includes(s.status));
+    return join2([
+      `Project: ${this.project.project}. Plan the next sprint: add stories for what the epics and features need that no existing story covers.`,
+      section("Already built", this.builtSummary()),
+      open.length
+        ? section(
+            "Unfinished stories (they stay in the backlog; do not rewrite them)",
+            open.map((s) => `- ${s.id} [${s.status}] ${s.title}`).join("\n"),
+          )
+        : "",
+      next.followUps.length
+        ? section(
+            "Open follow-ups (review findings and engineers' notes)",
+            `Turn the ones worth doing into stories (list their ids in the story's \`follow_ups\` field); leave the rest.\n${next.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
+          )
+        : "",
+      [
+        ...rules,
+        `- Write only new story files, numbered from ${next.nextId}. Do not edit or delete existing story files.`,
+        "- New stories may depend on existing ones; finished stories count as already merged.",
+        "- If nothing needs doing, write no stories and say so in the summary.",
+      ].join("\n"),
     ]);
   }
 

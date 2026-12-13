@@ -42,6 +42,8 @@ export const ProjectConfigSchema = z.object({
         .prefault({}),
       dependency_policy: z.literal("after_merge").default("after_merge"),
       max_story_points: z.number().int().positive().default(5),
+      /** Points one sprint takes; the rest of the backlog waits for the next. */
+      sprint_points: z.number().int().positive().default(40),
       max_retries: z.number().int().nonnegative().default(2),
       max_review_cycles: z.number().int().nonnegative().default(2),
       /** Repair rounds for an invalid backlog before `mozart plan` gives up. */

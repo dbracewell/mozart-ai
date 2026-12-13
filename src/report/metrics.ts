@@ -52,6 +52,103 @@ export interface Metrics {
   interventions: number;
   approvals: number;
   elapsedMs?: number;
+  /** Cost of runs since the current sprint started (what budget.per_sprint_usd limits). */
+  sprintCostUsd: number;
+  /** Projections across sprints (docs/07, "Metrics"). */
+  projections: Projections;
+}
+
+export interface SprintStat {
+  id: string;
+  status: string;
+  stories: number;
+  points: number;
+  /** Points of the sprint's stories that finished while it ran. */
+  pointsDone: number;
+  carriedOver: number;
+  costUsd: number;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+}
+
+export interface Projections {
+  sprints: SprintStat[];
+  /** Mean points done per finished sprint. */
+  velocity?: number;
+  /** Points done per day since the first sprint started. */
+  throughputPerDay?: number;
+  /** Project cost per point done (cost basis as in `cost`). */
+  costPerPoint?: number;
+  pointsDoneTotal: number;
+  /** Current sprint: points remaining over time, starting at its start. */
+  burndown: { at: string; remaining: number }[];
+  /** Current sprint: finish time at the rate observed so far. */
+  forecastFinish?: string;
+}
+
+function doneAt(s: Story): string | undefined {
+  return [...s.history].reverse().find((h) => h.to === "done")?.at;
+}
+
+function projections(ledger: Ledger, stories: Story[], totalUsd: number): Projections {
+  const sprints = ledger.sprints();
+  const runs = ledger.runs();
+  const nowIso = new Date().toISOString();
+  const stats: SprintStat[] = sprints.map((sp) => {
+    const ids = new Set(sp.stories);
+    const end = sp.finished_at ?? nowIso;
+    const inWindow = (at?: string) => !!at && !!sp.started_at && at >= sp.started_at && at <= end;
+    const mine = stories.filter((st) => ids.has(st.id));
+    return {
+      id: sp.id,
+      status: sp.status,
+      stories: sp.stories.length,
+      points: sp.points,
+      pointsDone: mine.filter((st) => inWindow(doneAt(st))).reduce((n, st) => n + st.estimate, 0),
+      carriedOver: sp.carried_over.length,
+      costUsd: runs
+        .filter((r) => r.story && ids.has(r.story) && inWindow(r.started_at))
+        .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0),
+      startedAt: sp.started_at,
+      finishedAt: sp.finished_at,
+      durationMs: sp.started_at ? Date.parse(end) - Date.parse(sp.started_at) : undefined,
+    };
+  });
+  const finished = stats.filter((x) => x.status === "done" && x.startedAt);
+  const pointsDoneTotal = stories.filter((st) => st.status === "done").reduce((n, st) => n + st.estimate, 0);
+  const firstStart = stats.find((x) => x.startedAt)?.startedAt;
+  const days = firstStart ? (Date.now() - Date.parse(firstStart)) / 86_400_000 : 0;
+
+  const cur = sprints.at(-1);
+  const burndown: Projections["burndown"] = [];
+  let forecastFinish: string | undefined;
+  if (cur?.started_at) {
+    const ids = new Set(cur.stories);
+    const end = cur.finished_at ?? nowIso;
+    const dones = stories
+      .filter((st) => ids.has(st.id))
+      .map((st) => ({ at: doneAt(st), pts: st.estimate }))
+      .filter((d): d is { at: string; pts: number } => !!d.at && d.at >= cur.started_at! && d.at <= end)
+      .sort((a, b) => a.at.localeCompare(b.at));
+    let remaining = cur.points;
+    burndown.push({ at: cur.started_at, remaining });
+    for (const d of dones) burndown.push({ at: d.at, remaining: (remaining -= d.pts) });
+    if (cur.status !== "done") burndown.push({ at: nowIso, remaining });
+    const doneSoFar = cur.points - remaining;
+    const elapsed = Date.now() - Date.parse(cur.started_at);
+    if (cur.status !== "done" && doneSoFar > 0 && remaining > 0)
+      forecastFinish = new Date(Date.now() + (remaining * elapsed) / doneSoFar).toISOString();
+  }
+  return {
+    sprints: stats,
+    velocity: finished.length ? finished.reduce((n, x) => n + x.pointsDone, 0) / finished.length : undefined,
+    throughputPerDay: days > 0 ? pointsDoneTotal / days : undefined,
+    costPerPoint: pointsDoneTotal > 0 && totalUsd > 0 ? totalUsd / pointsDoneTotal : undefined,
+    pointsDoneTotal,
+    burndown,
+    forecastFinish,
+  };
 }
 
 function median(xs: number[]): number | undefined {
@@ -169,6 +266,13 @@ export function computeMetrics(ledger: Ledger): Metrics {
         .reduce((n, r) => n + r.n, 0),
       uncostedHarnesses: uncosted.map((u) => (u.harness.startsWith("fake:") ? "fake" : u.harness)),
     },
+    sprintCostUsd: sprint?.started_at
+      ? ledger
+          .runs()
+          .filter((r) => r.started_at >= sprint.started_at!)
+          .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0)
+      : 0,
+    projections: projections(ledger, stories, totalUsd),
     parallelism: {
       achieved: maxOverlap(intervals),
       possible: Math.max(0, ...(sprint?.waves.map((w) => w.length) ?? [0])),

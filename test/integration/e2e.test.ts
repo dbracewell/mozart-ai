@@ -157,8 +157,8 @@ describe("end to end (fake harness)", () => {
     );
     const status = renderStatus(statusView(ctx.ledger, ctx.project, m));
     expect(status).toMatch(/sprint-01 \(done\): 5\/5 stories done, 10\/10 points/);
-    expect(status).toMatch(/Cost: \$0\.25 notional/);
-    expect(status).toMatch(/Next: The sprint is done/);
+    expect(status).toMatch(/Cost: \$0\.25 this sprint; project \$0\.25 notional/);
+    expect(status).toMatch(/Next: sprint-01 is done/);
     expect(renderBoard(ctx.ledger.stories())).toMatch(/Done \(5\)/);
 
     // Learnings were captured as pending

@@ -179,9 +179,10 @@ program
   .description("design (Tech Manager) and backlog (Scrum Master) for the approved features")
   .option("--cwd <dir>", "project directory", ".")
   .option("--redo <step>", "re-run a step: design | backlog")
+  .option("--next", "plan the next sprint (new features, open follow-ups, unfinished stories)")
   .option("--check", "re-validate hand-edited backlog files without running agents")
   .option("--show", "print the current plan")
-  .action(async (o: { cwd: string; redo?: string; check?: boolean; show?: boolean }) => {
+  .action(async (o: { cwd: string; redo?: string; next?: boolean; check?: boolean; show?: boolean }) => {
     const repo = resolve(o.cwd);
     if (o.redo && o.redo !== "design" && o.redo !== "backlog")
       throw new Error(`--redo takes design or backlog`);
@@ -200,6 +201,7 @@ program
         ? recheckBacklog(ctx.rt, ctx.team)
         : await planProject(ctx.rt, ctx.team, {
             redo: o.redo as "design" | "backlog" | undefined,
+            next: o.next,
             log: (l) => console.log(l),
           });
       for (const w of res.warnings) console.log(`warning: ${w}`);
