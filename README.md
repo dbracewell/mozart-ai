@@ -2,7 +2,7 @@
 
 > An orchestrator that conducts a team of AI agents through the software development lifecycle, driving existing coding harnesses (Claude Code, Codex CLI, Gemini CLI, ...) through their command lines.
 
-Status: **Phase 1 (MVP) done** (December 2026): `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1 exit report](docs/spikes/phase-1-exit.md). Phase 2 (dashboard, daemon) is next.
+Status: **Phase 2 (visibility) done** (December 2026). `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. `mozart serve` runs the same loop from a local dashboard: a PM chat to steer the product, approvals, live board, plan graph and activity, costs and burndown, across several sprints, with desktop and webhook notifications. See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1](docs/spikes/phase-1-exit.md) and [Phase 2](docs/spikes/phase-2-exit.md) exit reports. Phase 3 (cloud git) is next.
 
 ## Documents
 
@@ -20,8 +20,11 @@ Status: **Phase 1 (MVP) done** (December 2026): `mozart init → chat pm → pla
 | 10 | [Decisions and assumptions](docs/10-decisions-assumptions.md) | Open decisions for David, assumptions made, risks |
 | — | [Phase 0 spike report](docs/spikes/phase-0-report.md) | What the spikes measured, go/no-go, what Phase 1 changes |
 | — | [Phase 1 exit report](docs/spikes/phase-1-exit.md) | The sample-app build: numbers, interventions, what Phase 2 changes |
+| — | [Phase 2 exit report](docs/spikes/phase-2-exit.md) | Sprint 2 from the dashboard: what it showed and missed, what Phase 3 changes |
 
 Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
+
+Try the dashboard without spending tokens: `node bin/mozart-demo.ts /tmp/demo` builds a project whose team runs on the fake harness, then `node src/cli/mozart.ts serve --cwd /tmp/demo --open`.
 
 Examples:
 

@@ -40,6 +40,10 @@ Exit: Mozart builds a small sample app (e.g. a TODO API + CLI, ~10-15 stories) e
 - E11 Metrics projections (throughput, lead time, first-pass rate, cost per point).
 - E12 Notifications (desktop; webhook).
 
+Also in Phase 2: the Phase 1 exit findings (SM triage, permission requests, follow-ups from passing reviews, per-run `TMPDIR`, the SM retro, the critical path) and several sprints (`plan --next`, carry-over, G3 per sprint).
+
+**Done 2026-12-13:** `mozart serve` (dashboard + engine, HTTP API, live stream), the dashboard (Needs you, Board, Plan graph, Activity, Story, Run, Team, Costs with burndown and forecast, Docs, Learnings; no Gantt), PM chat in the dashboard, desktop and webhook notifications. Exit run: sprint 2 of the TODO app (11 stories, 23 points) driven only from the dashboard, in 32 minutes, $3.30 notional, 0 interventions beyond gates, needs-you items shown within 0.4 s. See the [Phase 2 exit report](spikes/phase-2-exit.md); its "Changes for Phase 3" feed the next phase.
+
 ## Phase 3 - Cloud git (M)
 
 - E13 Provider abstraction + GitHub (`gh`).
