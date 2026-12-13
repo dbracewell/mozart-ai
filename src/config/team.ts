@@ -11,7 +11,7 @@ import type { PermissionProfile, ProfileName } from "../harness/types.ts";
 export const DEFAULT_TEAM_PATH = fileURLToPath(new URL("../../config/team.default.yaml", import.meta.url));
 export const PROMPTS_DIR = fileURLToPath(new URL("../../prompts/", import.meta.url));
 
-export const KNOWN_HARNESSES = ["claude-code", "agy", "codex"];
+export const KNOWN_HARNESSES = ["claude-code", "agy", "codex", "opencode"];
 
 const ProfileName = z.enum(["planner", "engineer", "reviewer", "auditor"]);
 

@@ -189,7 +189,7 @@ export function composeSystemPrompt(promptPath: string, notes: RoleNotes, mcp: b
 }
 
 /** Harnesses that take a per-run MCP config (agy has only a global one). */
-export const MCP_HARNESSES = ["claude-code", "codex"];
+export const MCP_HARNESSES = ["claude-code", "codex", "opencode"];
 
 /** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
 function memoryServerConfig(rt: Runtime, spec: RoleRun, dir: string, runId: string): string | undefined {

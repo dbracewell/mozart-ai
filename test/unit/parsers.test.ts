@@ -1,9 +1,16 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AGY_NO_SHELL_NOTE, AgyStreamParser, agyArgs } from "../../src/harness/agy.ts";
 import { ClaudeStreamParser, apiKeyOverrideNotes, claudeArgs } from "../../src/harness/claude-code.ts";
 import { CODEX_GIT_NOTE, CodexStreamParser, codexArgs } from "../../src/harness/codex.ts";
+import {
+  OpenCodeStreamParser,
+  openCodeArgs,
+  openCodeConfig,
+  openCodePermission,
+  openCodeProviders,
+} from "../../src/harness/opencode.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import type { HarnessEvent, StreamParser } from "../../src/harness/types.ts";
 import { extractFromText } from "../../src/result/extract.ts";
@@ -361,5 +368,107 @@ describe("Codex arguments", () => {
     expect(a).toContain('mcp_servers.mozart-memory.args=["m.ts","--repo","/r"]');
     expect(a).toContain('mcp_servers.mozart-memory.env={"MOZART_RUN_ID"="R-000001"}');
     expect(a).toContain('mcp_servers.mozart-memory.default_tools_approval_mode="approve"');
+  });
+});
+
+describe("OpenCodeStreamParser", () => {
+  it("parses a text-only run with its cost", () => {
+    const p = new OpenCodeStreamParser("/work/repo");
+    const evs = replay(p, fixture("opencode/01-text.jsonl"));
+    expect(evs[0]).toEqual({ type: "session", sessionId: "ses_d8e7c9b77ffed6x3cZL3biz2V5" });
+    expect(p.finalText()).toBe("hello");
+    expect(p.usage().costUsd).toBeCloseTo(0.0166621);
+    expect(p.usage().inputTokens).toBeGreaterThan(4); // cache reads count as input
+    expect(p.reportedError()).toBeUndefined();
+  });
+
+  it("reports writes and edits relative to the worktree, and the last step's text", () => {
+    const p = new OpenCodeStreamParser("/work/repo");
+    const evs = replay(p, fixture("opencode/03-edit.jsonl"));
+    expect(evs).toContainEqual({ type: "file_change", path: "notes/hi.txt" });
+    expect(evs).toContainEqual({ type: "tool_result", tool: "shell", ok: true });
+    expect(p.finalText()).toBe("APPLE");
+    const r = replay(new OpenCodeStreamParser("/work/repo"), fixture("opencode/04-resume.jsonl"));
+    expect(r.filter((e) => e.type === "file_change")).toEqual([
+      { type: "file_change", path: "notes/hi.txt" },
+    ]);
+  });
+
+  it("reports refused commands as failed tool calls", () => {
+    const evs = replay(new OpenCodeStreamParser("/work/repo"), fixture("opencode/02-denied.jsonl"));
+    expect(evs.filter((e) => e.type === "tool_result" && !e.ok)).toHaveLength(2);
+    expect(evs.filter((e) => e.type === "file_change")).toHaveLength(0);
+  });
+
+  it("reports an error event", () => {
+    const p = new OpenCodeStreamParser("/work/repo");
+    replay(p, fixture("opencode/06-error.jsonl"));
+    expect(p.reportedError()).toBe("Model unavailable: github-copilot/no-such-model");
+  });
+});
+
+describe("OpenCode arguments and config", () => {
+  it("maps profiles to permissions", () => {
+    expect(openCodePermission(PROFILES.engineer)).toEqual({ edit: "allow", bash: "allow" });
+    expect(openCodePermission(PROFILES.auditor).edit).toBe("deny");
+    const planner = openCodePermission(PROFILES.planner);
+    expect(planner.edit).toBe("allow"); // writes are checked after the run
+    expect(planner.bash["*"]).toBe("deny");
+    expect(planner.bash["git status *"]).toBe("allow");
+    expect(planner.bash["git commit"]).toBeUndefined();
+    const limited = openCodePermission(PROFILES.engineer, ["npm test"]);
+    expect(Object.keys(limited.bash)[0]).toBe("*"); // the last matching rule wins: the catch-all first
+    expect(limited.bash["npm test *"]).toBe("allow");
+    expect(limited.bash["git commit *"]).toBe("allow");
+  });
+
+  it("puts the system prompt in an instructions file and the MCP servers in the config", async () => {
+    const { tempDir } = await import("../helpers/tmp.ts");
+    const dir = tempDir();
+    writeFileSync(
+      `${dir}/mcp.json`,
+      JSON.stringify({ mcpServers: { m: { command: "/bin/node", args: ["m.ts"], env: { X: "1" } } } }),
+    );
+    const cfg = openCodeConfig(
+      {
+        cwd: "/w",
+        prompt: "p",
+        permissions: PROFILES.engineer,
+        timeoutSec: 60,
+        systemPrompt: "Be brief.",
+        mcpConfig: `${dir}/mcp.json`,
+      },
+      dir,
+    );
+    expect(readFileSync(cfg.instructions[0], "utf8")).toBe("Be brief.");
+    expect(cfg.mcp).toEqual({
+      m: { type: "local", command: ["/bin/node", "m.ts"], environment: { X: "1" }, enabled: true },
+    });
+    const args = openCodeArgs({
+      cwd: "/w",
+      prompt: "secret prompt",
+      permissions: PROFILES.engineer,
+      timeoutSec: 60,
+      model: "github-copilot/x",
+      resumeSessionId: "ses_1",
+    });
+    expect(args).toEqual([
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--model",
+      "github-copilot/x",
+      "--session",
+      "ses_1",
+    ]);
+  });
+
+  it("reads the providers from `opencode auth list`", () => {
+    expect(openCodeProviders("GitHub Copilot  GitHub Copilot              stored\n")).toEqual([
+      "GitHub Copilot",
+    ]);
+    expect(openCodeProviders("\x1b[32m●\x1b[0m  Anthropic  api\nsome header\n")).toEqual(["Anthropic"]);
+    expect(openCodeProviders("")).toEqual([]);
   });
 });

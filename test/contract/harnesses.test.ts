@@ -16,9 +16,10 @@ const models: Record<string, string | undefined> = {
   "claude-code": "claude-sonnet-5-5",
   agy: undefined,
   codex: undefined,
+  opencode: "github-copilot/claude-sonnet-5.5",
 };
 
-describe.skipIf(!enabled).each(["claude-code", "agy", "codex"])("%s contract", (id) => {
+describe.skipIf(!enabled).each(["claude-code", "agy", "codex", "opencode"])("%s contract", (id) => {
   const adapter = getAdapter(id);
 
   it("probes installed and authenticated", async () => {
