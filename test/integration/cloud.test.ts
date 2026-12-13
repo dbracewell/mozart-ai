@@ -384,3 +384,82 @@ describe.each(["github", "gitlab", "gitea"] as const)("issue mirroring (fake %s)
     expect(p.ledger.events().some((x) => x.type === "mirror.error")).toBe(false);
   });
 });
+
+describe("a squashed promote PR", () => {
+  it("is recorded as merged into integration, so the next promote merges cleanly", async () => {
+    const { absorbSquashedMain } = await import("../../src/workflow/cloud-merge.ts");
+    const { tempDir, tempRepo } = await import("../helpers/tmp.ts");
+    const repo = tempRepo();
+    const bare = tempDir();
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
+    git(bare, "init", "-q", "--bare");
+    git(repo, "remote", "add", "origin", bare);
+    const main = git(repo, "branch", "--show-current");
+    git(repo, "push", "-q", "origin", main);
+    git(repo, "branch", "mozart/integration");
+    // Sprint 1 on integration: a file, then a change to it.
+    git(repo, "checkout", "-q", "mozart/integration");
+    writeFileSync(join(repo, "app.js"), "one\ntwo\nthree\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "S-1");
+    git(repo, "push", "-q", "origin", "mozart/integration");
+    // The human squash-merges the promote PR: main gets one new commit with integration's files.
+    const squash = git(
+      repo,
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      `origin/${main}`,
+      "-m",
+      "Promote sprint-01 (#1)",
+    );
+    git(repo, "push", "-q", "origin", `${squash}:refs/heads/${main}`);
+    git(repo, "fetch", "-q", "origin");
+    // Sprint 2 changes the same lines.
+    writeFileSync(join(repo, "app.js"), "one\nTWO\nthree\n");
+    git(repo, "commit", "-qam", "S-2");
+    git(repo, "push", "-q", "origin", "mozart/integration");
+    git(repo, "checkout", "-q", main);
+    const project = {
+      git: { remote: "origin", main_branch: main, integration_branch: "mozart/integration" },
+    };
+    const conflicts = () =>
+      execFileSync("git", ["merge-tree", "--write-tree", `origin/${main}`, "mozart/integration"], {
+        cwd: repo,
+        stdio: "pipe",
+      });
+    expect(conflicts).toThrow(); // the squash makes the next promote conflict
+
+    const commit = await absorbSquashedMain(repo, project as never);
+    expect(commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(repo, "rev-parse", "mozart/integration")).toBe(commit);
+    expect(git(bare, "rev-parse", "mozart/integration")).toBe(commit);
+    expect(git(repo, "show", "mozart/integration:app.js")).toBe("one\nTWO\nthree");
+    expect(conflicts).not.toThrow();
+    // Nothing more to do the second time.
+    expect(await absorbSquashedMain(repo, project as never)).toBeUndefined();
+  });
+
+  it("leaves a main with changes of its own alone", async () => {
+    const { absorbSquashedMain } = await import("../../src/workflow/cloud-merge.ts");
+    const { tempDir, tempRepo } = await import("../helpers/tmp.ts");
+    const repo = tempRepo();
+    const bare = tempDir();
+    const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
+    git(bare, "init", "-q", "--bare");
+    git(repo, "remote", "add", "origin", bare);
+    const main = git(repo, "branch", "--show-current");
+    git(repo, "branch", "mozart/integration");
+    writeFileSync(join(repo, "hotfix.txt"), "a human commit on main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "hotfix");
+    git(repo, "push", "-q", "origin", main, "mozart/integration");
+    git(repo, "fetch", "-q", "origin");
+    const before = git(repo, "rev-parse", "mozart/integration");
+    const project = {
+      git: { remote: "origin", main_branch: main, integration_branch: "mozart/integration" },
+    };
+    expect(await absorbSquashedMain(repo, project as never)).toBeUndefined();
+    expect(git(repo, "rev-parse", "mozart/integration")).toBe(before);
+  });
+});

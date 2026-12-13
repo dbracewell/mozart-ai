@@ -111,6 +111,34 @@ export async function syncIntegration(repo: string, project: ProjectConfig): Pro
   throw new Error(`${integ} has diverged between this repository and ${remote}; reconcile it by hand`);
 }
 
+/**
+ * A promote PR merged with squash or rebase leaves main with commits that integration never had, so
+ * the next promote PR conflicts on every line that both sprints touched. When main's tree is the tree
+ * of a commit integration already has, main adds nothing: record it as merged into integration with
+ * integration's own tree, and push. Returns the merge commit, or undefined when there was nothing to
+ * do or main has changes of its own (a human commit on main), which are left for the human.
+ */
+export async function absorbSquashedMain(repo: string, project: ProjectConfig): Promise<string | undefined> {
+  const { remote, main_branch: main, integration_branch: integ } = project.git;
+  const mainRef = `refs/remotes/${remote}/${main}`;
+  const integRef = `refs/heads/${integ}`;
+  if (await isAncestor(repo, mainRef, integRef)) return undefined;
+  const tree = (await git(repo, ["rev-parse", `${mainRef}^{tree}`])).trim();
+  const same = (await git(repo, ["log", "--format=%H %T", integRef]))
+    .split("\n")
+    .find((l) => l.endsWith(` ${tree}`))
+    ?.split(" ")[0];
+  if (!same) return undefined;
+  const head = (await git(repo, ["rev-parse", integRef])).trim();
+  const message = `Record ${main} as merged into ${integ} (Mozart)\n\n${main} has the same files as ${same.slice(0, 12)} on ${integ}: the promote PR was squashed or rebased. This merge keeps ${integ}'s files and lets the next promote PR merge cleanly.`;
+  const commit = (
+    await git(repo, ["commit-tree", `${integRef}^{tree}`, "-p", integRef, "-p", mainRef, "-m", message])
+  ).trim();
+  await fastForward(repo, integ, commit);
+  await pushBranch(repo, remote, integ, head);
+  return commit;
+}
+
 function record(
   ctx: CloudContext,
   s: Story,
@@ -338,6 +366,11 @@ export async function openPromotePr(
       )
     )
       return undefined;
+    const absorbed = await ctx.gitLock.run(() => absorbSquashedMain(repo, project));
+    if (absorbed)
+      ledger.appendEvent("integration.absorbed_main", {
+        data: { sprint: sprint.id, commit: absorbed, main: g.main_branch },
+      });
   }
   const existing = await provider.findChangeRequest(g.integration_branch, g.main_branch);
   const dir = ledger.path(LAYOUT.reports);
