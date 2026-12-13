@@ -9,9 +9,19 @@ git:
   main_branch: main
   branch_prefix: mozart/
   delete_merged_branches: true
-  # provider-specific
-  # github: { repo: owner/name, require_human_pr_review: false, merge_method: squash }
-  # gitea:  { login: my-gitea, repo: owner/name }
+  # For a forge (Phase 3): the repository must exist and `remote` must point at it; the CLI (gh, glab,
+  # tea) must be signed in. `mozart remote check` verifies both and pushes the integration branch.
+  remote: origin
+  # cli: gh                      # the forge CLI to run (default gh / glab / tea)
+  merge_method: squash           # squash | merge | rebase
+  require_ci: false              # true: never merge without passing checks
+  ci_grace_seconds: 90           # with require_ci false: merge a PR that has no checks after this
+  ci_timeout_minutes: 30         # checks still pending after this: escalate the story
+  require_human_pr_review: false # D6: wait for a human approval on the forge
+  draft_prs: false
+  promote_pr: true               # at sprint end, open integration -> main for the human to merge
+  mirror_issues: false           # one-way: an issue per story, updated with its status
+  poll_seconds: 10               # first PR status poll; doubles up to 60 s
 
 workflow:
   gates:

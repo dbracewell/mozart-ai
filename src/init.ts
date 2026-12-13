@@ -58,7 +58,10 @@ function ensureGitignore(repo: string): boolean {
   return true;
 }
 
-export async function initProject(repo: string, opts: { testCommand?: string } = {}): Promise<InitResult> {
+export async function initProject(
+  repo: string,
+  opts: { testCommand?: string; provider?: ProjectConfig["git"]["provider"] } = {},
+): Promise<InitResult> {
   const notes: string[] = [];
   if (!(await gitTry(repo, ["rev-parse", "--git-dir"])).ok)
     throw new Error(`${repo} is not a git repository (run \`git init\` first)`);
@@ -90,13 +93,17 @@ export async function initProject(repo: string, opts: { testCommand?: string } =
   let config: ProjectConfig;
   if (existed) {
     config = loadProjectConfig(repo);
-    notes.push(".mozart/project.yaml already exists: left unchanged");
+    if (opts.provider && opts.provider !== config.git.provider) {
+      config.git.provider = opts.provider;
+      atomicWrite(projectConfigPath(repo), renderProjectConfig(config));
+      notes.push(`set git.provider to ${opts.provider} in .mozart/project.yaml`);
+    } else notes.push(".mozart/project.yaml already exists: left unchanged");
   } else {
     const test = opts.testCommand ?? detectTestCommand(repo);
     if (!test) notes.push("no test command detected: set commands.test in .mozart/project.yaml");
     config = parseProjectConfig({
       project: basename(repo),
-      git: { main_branch: head },
+      git: { main_branch: head, provider: opts.provider ?? "local" },
       commands: { test },
     });
     ledger.ensureLayout();

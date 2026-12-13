@@ -19,6 +19,8 @@ import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/hu
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
+import { loadProjectConfig } from "../config/project.ts";
+import { checkRemote } from "../git/providers/index.ts";
 import { PROFILES } from "../harness/profiles.ts";
 import { getAdapter, probeAll } from "../harness/registry.ts";
 import { runAgent } from "../harness/run.ts";
@@ -32,13 +34,40 @@ program
   .description("set up .mozart/ and the integration branch in a git repository")
   .option("--cwd <dir>", "project directory", ".")
   .option("--test-command <cmd>", "the project's test command (detected if omitted)")
-  .action(async (o: { cwd: string; testCommand?: string }) => {
-    const res = await initProject(resolve(o.cwd), { testCommand: o.testCommand });
+  .option("--provider <id>", "where stories merge: local | github | gitlab | gitea", "")
+  .action(async (o: { cwd: string; testCommand?: string; provider: string }) => {
+    const providers = ["local", "github", "gitlab", "gitea"] as const;
+    const provider = providers.find((p) => p === o.provider);
+    if (o.provider && !provider) {
+      console.error(`--provider must be one of ${providers.join(", ")}`);
+      process.exitCode = 2;
+      return;
+    }
+    const repo = resolve(o.cwd);
+    const res = await initProject(repo, { testCommand: o.testCommand, provider });
     console.log(
       res.created ? `Initialized Mozart for ${res.config.project}.` : "Mozart is already set up here.",
     );
     for (const n of res.notes) console.log(`- ${n}`);
+    if (res.config.git.provider !== "local") {
+      const check = await checkRemote(repo, res.config);
+      for (const l of check.lines) console.log(`- ${l}`);
+      if (!check.ok) console.log("Fix the problems above, then `mozart remote check`.");
+    }
     if (res.created) console.log("Next: `mozart chat pm` to define the product.");
+  });
+
+program
+  .command("remote")
+  .description("the git hosting provider")
+  .command("check")
+  .description("check the forge CLI, the remote, and push the integration branch if it is missing")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const repo = resolve(o.cwd);
+    const check = await checkRemote(repo, loadProjectConfig(repo));
+    for (const l of check.lines) console.log(l);
+    if (!check.ok) process.exitCode = 1;
   });
 
 program

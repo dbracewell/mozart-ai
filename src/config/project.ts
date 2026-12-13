@@ -12,11 +12,33 @@ export const ProjectConfigSchema = z.object({
   team: z.string().default("default"),
   git: z
     .object({
-      provider: z.literal("local").default("local"),
+      /** local: merge into the local integration branch. Others: through pull/merge requests (docs/06). */
+      provider: z.enum(["local", "github", "gitlab", "gitea"]).default("local"),
       integration_branch: z.string().default("mozart/integration"),
       main_branch: z.string().default("main"),
       branch_prefix: z.string().default("mozart/"),
       delete_merged_branches: z.boolean().default(true),
+      /** The git remote that points at the forge's repository. */
+      remote: z.string().default("origin"),
+      /** The forge CLI to run (default gh, glab or tea); tests point it at the fake forge. */
+      cli: z.string().optional(),
+      merge_method: z.enum(["squash", "merge", "rebase"]).default("squash"),
+      /**
+       * true: never merge a PR without passing checks. false: wait for checks the PR has, and merge a PR
+       * that still has none after ci_grace_seconds.
+       */
+      require_ci: z.boolean().default(false),
+      ci_grace_seconds: z.number().nonnegative().default(90),
+      ci_timeout_minutes: z.number().positive().default(30),
+      /** D6: wait for a human's approval on the forge before merging a story's PR. */
+      require_human_pr_review: z.boolean().default(false),
+      draft_prs: z.boolean().default(false),
+      /** At sprint end, open a PR from the integration branch to main for the human to merge. */
+      promote_pr: z.boolean().default(true),
+      /** One-way: an issue per story on the forge, updated as its status changes. */
+      mirror_issues: z.boolean().default(false),
+      /** First poll interval for PR status; doubles up to 60 s. */
+      poll_seconds: z.number().positive().default(10),
     })
     .prefault({}),
   /** Commands Mozart runs itself and allows engineers and reviewers to run. */

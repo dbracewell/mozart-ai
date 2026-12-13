@@ -1,0 +1,121 @@
+// Git hosting providers (docs/06-git-providers.md): what the cloud merge flow needs from a forge CLI.
+// Local projects have no provider; their merge is the local fast-forward in src/git/merge.ts.
+
+export type ProviderId = "local" | "github" | "gitlab" | "gitea";
+export type ForgeId = Exclude<ProviderId, "local">;
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs a CLI without a shell. Every forge call goes through one of these, so tests can inject a fake. */
+export type Exec = (
+  bin: string,
+  argv: string[],
+  opts: { cwd: string; timeoutMs?: number },
+) => Promise<ExecResult>;
+
+export interface ProbeResult {
+  id: ForgeId;
+  bin: string;
+  installed: boolean;
+  version?: string;
+  authenticated: boolean;
+  /** owner/name (GitHub, Gitea) or group/project (GitLab). */
+  repo?: string;
+  defaultBranch?: string;
+  /** Whether this provider was tested against a real host (GitHub) or only against the fake forge. */
+  verified: boolean;
+  problems: string[];
+  warnings: string[];
+}
+
+export type CheckState = "pending" | "success" | "failure" | "skipped";
+export type ChecksRollup = "none" | "pending" | "success" | "failure";
+
+export interface Check {
+  name: string;
+  state: CheckState;
+  url?: string;
+}
+
+export type ReviewState = "approved" | "changes_requested" | "required" | "none";
+
+/** A pull request (GitHub, Gitea) or merge request (GitLab). */
+export interface ChangeRequest {
+  number: number;
+  url: string;
+  state: "open" | "closed" | "merged";
+  /** Whether the forge says it merges cleanly; "unknown" while it is still computing. */
+  mergeable: "yes" | "no" | "unknown";
+  review: ReviewState;
+  head: string;
+  base: string;
+  /** The head commit the checks belong to. */
+  headSha?: string;
+  draft: boolean;
+  checks: Check[];
+  rollup: ChecksRollup;
+}
+
+export interface OpenChangeRequest {
+  head: string;
+  base: string;
+  title: string;
+  /** A file holding the body: bodies never go through argv or a shell. */
+  bodyFile: string;
+  draft?: boolean;
+}
+
+export interface IssueInput {
+  title: string;
+  bodyFile: string;
+  labels: string[];
+  closed?: boolean;
+}
+
+export interface GitProvider {
+  readonly id: ForgeId;
+  probe(): Promise<ProbeResult>;
+  openChangeRequest(o: OpenChangeRequest): Promise<ChangeRequest>;
+  updateChangeRequest(n: number, o: { title?: string; bodyFile?: string }): Promise<void>;
+  /** The open change request for `head` into `base`, else the latest merged one (crash recovery). */
+  findChangeRequest(head: string, base: string): Promise<ChangeRequest | undefined>;
+  getChangeRequest(n: number): Promise<ChangeRequest>;
+  /** The failing checks' logs, capped at `max` characters. */
+  failedCheckLog(cr: ChangeRequest, max: number): Promise<string>;
+  /** Comments from reviews that requested changes, and line comments. */
+  reviewComments(n: number): Promise<string[]>;
+  comment(n: number, bodyFile: string): Promise<void>;
+  merge(n: number, method: MergeMethod): Promise<void>;
+  createIssue?(o: IssueInput): Promise<{ number: number; url: string }>;
+  updateIssue?(n: number, o: IssueInput): Promise<void>;
+}
+
+export class ForgeError extends Error {
+  readonly bin: string;
+  readonly argv: string[];
+  readonly code: number;
+  readonly stderr: string;
+  constructor(bin: string, argv: string[], res: ExecResult) {
+    const what = redact(res.stderr.trim() || res.stdout.trim()).slice(-600);
+    super(`${bin} ${argv.slice(0, 3).join(" ")} failed (${res.code}): ${what}`);
+    this.bin = bin;
+    this.argv = argv;
+    this.code = res.code;
+    this.stderr = redact(res.stderr);
+  }
+}
+
+/** Removes token-shaped strings, so CLI output can go into logs and the ledger. */
+export function redact(text: string): string {
+  return text
+    .replace(
+      /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b/g,
+      "[REDACTED]",
+    )
+    .replace(/(token|password|authorization)(["':=\s]+)([^\s"',]{8,})/gi, "$1$2[REDACTED]");
+}
