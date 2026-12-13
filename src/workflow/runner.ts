@@ -188,9 +188,13 @@ export function composeSystemPrompt(promptPath: string, notes: RoleNotes, mcp: b
   return [systemPromptFrom(promptPath), notes.text, mcp ? MCP_ADVICE : ""].filter(Boolean).join("\n\n");
 }
 
+/** Harnesses that take a per-run MCP config (agy has only a global one). */
+export const MCP_HARNESSES = ["claude-code", "codex"];
+
 /** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
 function memoryServerConfig(rt: Runtime, spec: RoleRun, dir: string, runId: string): string | undefined {
-  if (!rt.project.memory.mcp || rt.adapterFor(spec.agent.harness).id !== "claude-code") return undefined;
+  if (!rt.project.memory.mcp || !MCP_HARNESSES.includes(rt.adapterFor(spec.agent.harness).id))
+    return undefined;
   const path = join(dir, "mcp.json");
   const server = {
     command: process.execPath,

@@ -60,7 +60,7 @@ permission_profiles:
   it("reports every validation problem at once", () => {
     const repo = withTeam(`
 roles:
-  engineer: { count: 1, harness: codex }
+  engineer: { count: 1, harness: aider }
   tech_manager: { count: 0 }
   tester: { count: 1, prompt: missing-role }
 `);
@@ -71,7 +71,7 @@ roles:
       err = e as Error;
     }
     expect(err).toBeInstanceOf(TeamError);
-    expect(err!.message).toMatch(/unknown harness "codex"/);
+    expect(err!.message).toMatch(/unknown harness "aider"/);
     expect(err!.message).toMatch(/tech_manager needs at least one agent/);
     expect(err!.message).toMatch(/prompt not found/);
   });

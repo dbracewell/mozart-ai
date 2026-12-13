@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { NOTES_CAP, notesFor } from "../memory/prompt-notes.ts";
-import { composeSystemPrompt } from "../workflow/runner.ts";
+import { composeSystemPrompt, MCP_HARNESSES } from "../workflow/runner.ts";
 import { runRetro } from "../workflow/retro.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { DOC_KINDS, type DocKind } from "../memory/search.ts";
@@ -168,7 +168,7 @@ chat
   .description(
     "talk with the Program Manager: a product interview first (writes .mozart/product/), then status and changes",
   )
-  .option("--harness <id>", "claude-code | agy | fake:<scenario.json>", "claude-code")
+  .option("--harness <id>", "claude-code | agy | codex | fake:<scenario.json>", "claude-code")
   .option("--model <model>")
   .option("--cwd <dir>", "project directory", ".")
   .option("--brief <file>", "draft from a written brief instead of interviewing")
@@ -420,7 +420,7 @@ program
       );
       process.exit(2);
     }
-    const mcp = rt.project.memory.mcp && rt.adapterFor(agent.harness).id === "claude-code";
+    const mcp = rt.project.memory.mcp && MCP_HARNESSES.includes(rt.adapterFor(agent.harness).id);
     const notes = notesFor(rt.ledger, role);
     console.log(composeSystemPrompt(agent.prompt, notes, mcp));
     if (notes.dropped.length)

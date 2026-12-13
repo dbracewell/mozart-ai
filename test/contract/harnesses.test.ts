@@ -12,9 +12,13 @@ const transcript = (id: string, name: string) =>
   join(import.meta.dirname, "../../.spike-work/contract", `${id}-${name}-${Date.now()}.jsonl`);
 
 const enabled = process.env.MOZART_CONTRACT === "1";
-const models: Record<string, string | undefined> = { "claude-code": "claude-sonnet-5-5", agy: undefined };
+const models: Record<string, string | undefined> = {
+  "claude-code": "claude-sonnet-5-5",
+  agy: undefined,
+  codex: undefined,
+};
 
-describe.skipIf(!enabled).each(["claude-code", "agy"])("%s contract", (id) => {
+describe.skipIf(!enabled).each(["claude-code", "agy", "codex"])("%s contract", (id) => {
   const adapter = getAdapter(id);
 
   it("probes installed and authenticated", async () => {
@@ -94,5 +98,28 @@ describe.skipIf(!enabled)("claude-code command allow-list", () => {
     // commands (e.g. `touch`) whatever the allow-list says; it denies other commands such as interpreters.
     expect(denied.some((c) => c.includes("python3"))).toBe(true);
     expect(existsSync(join(repo, "denied.txt"))).toBe(false);
+  });
+});
+
+describe.skipIf(!enabled)("codex in a story worktree", () => {
+  it("leaves its changes for Mozart to commit and still reports done (.git is read-only in its sandbox)", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repo = tempRepo();
+    const wt = `${repo}-wt`;
+    execFileSync("git", ["worktree", "add", "-q", "-b", "mozart/S-001-x", wt], { cwd: repo });
+    const out = await runAgent(getAdapter("codex"), {
+      cwd: wt,
+      permissions: PROFILES.engineer,
+      systemPrompt: RESULT_CONTRACT,
+      prompt: 'Create hello.txt containing "hi". This is story S-001.',
+      timeoutSec: 240,
+      budgetOutputTokens: 20_000,
+      transcriptPath: transcript("codex", "worktree"),
+    });
+    expect(out.result.outcome).toBe("completed");
+    expect(out.result.agentResult?.status).toBe("done");
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: wt, encoding: "utf8" })).toContain(
+      "hello.txt",
+    );
   });
 });

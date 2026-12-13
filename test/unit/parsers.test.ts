@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AGY_NO_SHELL_NOTE, AgyStreamParser, agyArgs } from "../../src/harness/agy.ts";
 import { ClaudeStreamParser, apiKeyOverrideNotes, claudeArgs } from "../../src/harness/claude-code.ts";
+import { CODEX_GIT_NOTE, CodexStreamParser, codexArgs } from "../../src/harness/codex.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import type { HarnessEvent, StreamParser } from "../../src/harness/types.ts";
 import { extractFromText } from "../../src/result/extract.ts";
@@ -245,5 +246,120 @@ describe("command allow-lists", () => {
   it("gives planners no shell at all", () => {
     const a = claudeArgs({ ...base, permissions: PROFILES.planner, allowedCommands: ["npm test"] });
     expect(a.some((x) => x.startsWith("Bash"))).toBe(false);
+  });
+});
+
+describe("CodexStreamParser", () => {
+  it("parses a text-only run", () => {
+    const p = new CodexStreamParser("/work/repo");
+    const evs = replay(p, fixture("codex/01-text.jsonl"));
+    expect(evs[0]).toEqual({ type: "session", sessionId: "01a27103-1649-73f2-a935-015b6ad5a482" });
+    expect(p.finalText()).toBe("hello");
+    expect(p.usage()).toEqual({ inputTokens: 14020, outputTokens: 5 });
+    expect(p.reportedError()).toBeUndefined();
+  });
+
+  it("reports commands and patches, with paths relative to the worktree", () => {
+    const shell = replay(new CodexStreamParser("/work/repo"), fixture("codex/02-edit-shell.jsonl"));
+    expect(shell).toContainEqual({
+      type: "tool_call",
+      tool: "shell",
+      input: { command: "/bin/zsh -lc 'ls notes'" },
+    });
+    expect(shell).toContainEqual({ type: "tool_result", tool: "shell", ok: true });
+    const p = new CodexStreamParser("/work/repo");
+    const evs = replay(p, fixture("codex/05-resume-patch.jsonl"));
+    expect(evs).toContainEqual({ type: "file_change", path: "README.md" });
+    expect(types(evs).filter((t) => t === "message")).toHaveLength(2);
+    expect(p.finalText()).toBe("BANANA"); // the last message, not the narration before it
+  });
+
+  it("names MCP tool calls like Claude Code does", () => {
+    const evs = replay(new CodexStreamParser("/work/repo"), fixture("codex/06-mcp.jsonl"));
+    expect(evs).toContainEqual({
+      type: "tool_call",
+      tool: "mcp__mozart-memory__search_memory",
+      input: { query: "body limit 413", limit: 2 },
+    });
+    expect(evs).toContainEqual({ type: "tool_result", tool: "mcp__mozart-memory__search_memory", ok: true });
+  });
+
+  it("reports a failed turn, and ignores warnings", () => {
+    const p = new CodexStreamParser("/work/repo");
+    const evs = replay(p, fixture("codex/07-error.jsonl"));
+    expect(p.reportedError()).toBe(
+      "The 'no-such-model' model is not supported when using Codex with a ChatGPT account.",
+    );
+    expect(evs.filter((e) => e.type === "error")).toHaveLength(1); // the metadata warning is not an error
+  });
+});
+
+describe("Codex arguments", () => {
+  it("maps profiles to sandboxes, the system prompt to developer instructions, and resumes", async () => {
+    const { tempRepo } = await import("../helpers/tmp.ts");
+    const repo = tempRepo();
+    const eng = codexArgs({
+      cwd: repo,
+      prompt: "p",
+      permissions: PROFILES.engineer,
+      timeoutSec: 60,
+      systemPrompt: 'Say "hi"',
+    });
+    expect(eng.slice(0, 4)).toEqual(["exec", "--json", "--ignore-user-config", "--skip-git-repo-check"]);
+    expect(eng).toContain('sandbox_mode="workspace-write"');
+    expect(eng).toContain("sandbox_workspace_write.network_access=true");
+    expect(eng.find((a) => a.startsWith("developer_instructions="))).toMatch(
+      /^developer_instructions="Say \\"hi\\"/,
+    );
+    expect(eng.at(-1)).toBe("-");
+    const audit = codexArgs({
+      cwd: repo,
+      prompt: "p",
+      permissions: PROFILES.auditor,
+      timeoutSec: 60,
+      resumeSessionId: "t-1",
+    });
+    expect(audit).toContain('sandbox_mode="read-only"');
+    expect(audit.slice(-3)).toEqual(["resume", "t-1", "-"]);
+    expect(audit.join(" ")).not.toContain("network_access");
+  });
+
+  it("tells writing roles that Mozart commits for them", () => {
+    const eng = codexArgs({ cwd: "/w", prompt: "p", permissions: PROFILES.engineer, timeoutSec: 60 });
+    expect(eng.find((a) => a.startsWith("developer_instructions="))).toContain(
+      "do not run git add or git commit",
+    );
+    const audit = codexArgs({ cwd: "/w", prompt: "p", permissions: PROFILES.auditor, timeoutSec: 60 });
+    expect(audit.some((a) => a.startsWith("developer_instructions="))).toBe(false);
+    expect(CODEX_GIT_NOTE).toMatch(/Mozart commits them/);
+  });
+
+  it("turns the run's MCP config into approved servers", async () => {
+    const { tempDir } = await import("../helpers/tmp.ts");
+    const { writeFileSync } = await import("node:fs");
+    const f = `${tempDir()}/mcp.json`;
+    writeFileSync(
+      f,
+      JSON.stringify({
+        mcpServers: {
+          "mozart-memory": {
+            command: "/bin/node",
+            args: ["m.ts", "--repo", "/r"],
+            env: { MOZART_RUN_ID: "R-000001" },
+          },
+        },
+      }),
+    );
+    const a = codexArgs({
+      cwd: "/w",
+      prompt: "p",
+      permissions: PROFILES.auditor,
+      timeoutSec: 60,
+      mcpConfig: f,
+    });
+    expect(a).toContain('mcp_servers.mozart-memory.command="/bin/node"');
+    expect(a).toContain('mcp_servers.mozart-memory.args=["m.ts","--repo","/r"]');
+    expect(a).toContain('mcp_servers.mozart-memory.env={"MOZART_RUN_ID"="R-000001"}');
+    expect(a).toContain('mcp_servers.mozart-memory.default_tools_approval_mode="approve"');
   });
 });
