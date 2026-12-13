@@ -1,0 +1,148 @@
+// Terminal views: `mozart status` and `mozart board` (docs/07, "Surfaces").
+import type { ProjectConfig } from "../config/project.ts";
+import type { Ledger } from "../ledger/ledger.ts";
+import type { Story, StoryStatus } from "../ledger/schemas.ts";
+import { needsYou } from "../workflow/engine.ts";
+import { gateStatus } from "../workflow/gates.ts";
+import { fmtCost, fmtDuration, fmtTokens, type Metrics } from "./metrics.ts";
+
+/** The next step for the human, from the gates. */
+export function nextStep(ledger: Ledger, project: ProjectConfig): string | undefined {
+  const g = gateStatus(ledger, project);
+  const sprint = ledger.currentSprint();
+  if (!g.featuresDrafted) return "Define the product: `mozart chat pm` (or `--brief <file>`).";
+  if (!g.featuresApproved)
+    return g.featuresChangedSinceApproval
+      ? "features.md changed since approval: review it and `mozart approve features` (G1)."
+      : "Review .mozart/product/features.md, then `mozart approve features` (G1).";
+  if (!g.planReady) return "Plan the work: `mozart plan`.";
+  if (g.designApprovalRequired && !g.designApproved)
+    return "Review the high-risk design, then `mozart approve design` (G2).";
+  if (!g.sprintApproved) return "Review the plan (`mozart plan --show`), then `mozart approve sprint` (G3).";
+  if (sprint?.status === "done") return "The sprint is done: `mozart report` for the PM's status report.";
+  return "`mozart run` to work on the sprint.";
+}
+
+export interface StatusView {
+  next?: string;
+  running: { story: string; agent: string; kind: string; run: string }[];
+  needsYou: string[];
+  metrics: Metrics;
+}
+
+export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metrics): StatusView {
+  const stories = ledger.stories();
+  const running = stories
+    .filter((s) => s.active)
+    .map((s) => ({ story: s.id, agent: s.active!.agent, kind: s.active!.kind, run: s.active!.run }));
+  const lock = ledger.readText("lock");
+  const engineUp = !!lock;
+  const needs = needsYou(stories);
+  const st = metrics;
+  if (st.sprint && project.budget.per_sprint_usd && st.cost.totalUsd >= project.budget.per_sprint_usd)
+    needs.push(
+      `The sprint budget is used up ($${st.cost.totalUsd.toFixed(2)} of $${project.budget.per_sprint_usd}): raise budget.per_sprint_usd to continue`,
+    );
+  return {
+    next: needs.length ? undefined : nextStep(ledger, project),
+    running: engineUp ? running : [],
+    needsYou: needs,
+    metrics,
+  };
+}
+
+export function renderStatus(v: StatusView): string {
+  const m = v.metrics;
+  const lines: string[] = [];
+  if (m.sprint) {
+    lines.push(
+      `${m.sprint.id} (${m.sprint.status}): ${m.storiesDone}/${m.storiesTotal} stories done, ${m.pointsDone}/${m.pointsTotal} points` +
+        (m.elapsedMs !== undefined ? `, ${fmtDuration(m.elapsedMs)} elapsed` : ""),
+    );
+    const active = (Object.entries(m.counts) as [StoryStatus, number][])
+      .filter(([, n]) => n > 0)
+      .map(([k, n]) => `${k} ${n}`);
+    lines.push(`Stories: ${active.join(", ")}`);
+    lines.push(`Cost: ${fmtCost(m)}`);
+  } else lines.push("No sprint yet.");
+  if (v.running.length) {
+    lines.push("\nRunning now:");
+    for (const r of v.running) lines.push(`  ${r.story}  ${r.kind} by ${r.agent} (${r.run})`);
+  }
+  if (v.needsYou.length) {
+    lines.push("\nNeeds you:");
+    for (const n of v.needsYou) lines.push(`  - ${n}`);
+  }
+  if (v.next) lines.push(`\nNext: ${v.next}`);
+  return lines.join("\n");
+}
+
+const COLUMNS: { title: string; statuses: StoryStatus[] }[] = [
+  { title: "Ready", statuses: ["draft", "ready"] },
+  { title: "In progress", statuses: ["in_progress", "changes_requested", "failed"] },
+  { title: "In review", statuses: ["in_review"] },
+  { title: "Verified", statuses: ["verified", "merging", "conflict"] },
+  { title: "Done", statuses: ["merged", "done"] },
+  { title: "Blocked", statuses: ["blocked", "escalated", "cancelled"] },
+];
+
+const MARK: Partial<Record<StoryStatus, string>> = {
+  changes_requested: " (fix)",
+  failed: " (retry)",
+  conflict: " (conflict)",
+  merging: " (merging)",
+  escalated: " (!)",
+  cancelled: " (x)",
+};
+
+/** A kanban board in columns, each card `S-003 title` trimmed to the column width. */
+export function renderBoard(stories: Story[], width = 120): string {
+  const colW = Math.max(14, Math.floor(width / COLUMNS.length) - 1);
+  const cols = COLUMNS.map((c) =>
+    stories
+      .filter((s) => c.statuses.includes(s.status))
+      .map((s) => `${s.id}${MARK[s.status] ?? ""} ${s.title}`.slice(0, colW)),
+  );
+  const pad = (s: string) => s.padEnd(colW).slice(0, colW);
+  const header = COLUMNS.map((c, i) => pad(`${c.title} (${cols[i]!.length})`))
+    .join(" ")
+    .trimEnd();
+  const rule = COLUMNS.map(() => "-".repeat(colW)).join(" ");
+  const rows = Math.max(0, ...cols.map((c) => c.length));
+  const body = Array.from({ length: rows }, (_, r) =>
+    cols
+      .map((c) => pad(c[r] ?? ""))
+      .join(" ")
+      .trimEnd(),
+  );
+  return [header, rule, ...body].join("\n");
+}
+
+export function renderMetricsTable(m: Metrics): string {
+  const rows: [string, string][] = [
+    ["Stories done", `${m.storiesDone} of ${m.storiesTotal} (${m.pointsDone} of ${m.pointsTotal} points)`],
+    ["Elapsed", fmtDuration(m.elapsedMs)],
+    ["Median lead time (ready → done)", fmtDuration(m.medianLeadTimeMs)],
+    ["First-pass rate", m.firstPassRate === undefined ? "-" : `${Math.round(m.firstPassRate * 100)}%`],
+    ["Failed attempts / escalations", `${m.failedAttempts} / ${m.escalations}`],
+    ["Review cycles with changes requested", String(m.reviewCycles)],
+    ["Merge conflicts", String(m.conflicts)],
+    ["Parallel runs (achieved / widest wave)", `${m.parallelism.achieved} / ${m.parallelism.possible}`],
+    ["Human interventions beyond gates", String(m.interventions)],
+    ["Cost", fmtCost(m)],
+  ];
+  const table = ["| Metric | Value |", "|---|---|", ...rows.map(([k, v]) => `| ${k} | ${v} |`)];
+  const agg = (title: string, xs: Metrics["byRole"]) =>
+    xs.length
+      ? [
+          "",
+          `| ${title} | Runs | Failed | Output tokens | Cost | Time |`,
+          "|---|---|---|---|---|---|",
+          ...xs.map(
+            (a) =>
+              `| ${a.key} | ${a.runs} | ${a.failed} | ${fmtTokens(a.outputTokens)} | $${a.costUsd.toFixed(2)} | ${fmtDuration(a.durationMs)} |`,
+          ),
+        ]
+      : [];
+  return [...table, ...agg("Role", m.byRole), ...agg("Harness", m.byHarness)].join("\n");
+}

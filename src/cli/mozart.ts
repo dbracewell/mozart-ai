@@ -8,6 +8,9 @@ import type { HarnessEvent } from "../harness/types.ts";
 import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
+import { computeMetrics } from "../report/metrics.ts";
+import { writeReport } from "../report/report.ts";
+import { renderBoard, renderStatus, statusView } from "../report/views.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
 import { answerStory, cancelStory, retryStory } from "../workflow/human.ts";
@@ -269,6 +272,52 @@ program
     } finally {
       ledger.releaseLock();
     }
+  });
+
+program
+  .command("status")
+  .description("where the sprint stands and what needs you")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--json", "print JSON")
+  .action(async (o: { cwd: string; json?: boolean }) => {
+    const { ledger, project } = await loadContext(resolve(o.cwd));
+    const view = statusView(ledger, project, computeMetrics(ledger));
+    console.log(o.json ? JSON.stringify(view, null, 2) : renderStatus(view));
+  });
+
+program
+  .command("board")
+  .description("the sprint as a kanban board")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    console.log(renderBoard(ledger.stories(), process.stdout.columns || 120));
+  });
+
+program
+  .command("report")
+  .description("write the PM status report to .mozart/reports/")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--no-agent", "numbers only, without the PM's narrative")
+  .action(async (o: { cwd: string; agent: boolean }) => {
+    const ctx = await loadContext(resolve(o.cwd), { probe: o.agent });
+    const res = await writeReport(ctx.rt, ctx.team, { agent: o.agent });
+    if (res.warning) console.log(`warning: ${res.warning}`);
+    console.log(`Wrote ${res.path}`);
+  });
+
+program
+  .command("learnings")
+  .description("list learnings agents recorded; accept or reject them for future prompts")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--accept <ids>", "comma-separated ids, or 'all' for every pending one")
+  .option("--reject <ids>", "comma-separated ids")
+  .action(async (o: { cwd: string; accept?: string; reject?: string }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    const ids = (v: string) => (v === "all" ? ("all-pending" as const) : v.split(",").map((x) => x.trim()));
+    if (o.accept) console.log(`Accepted ${ledger.setLearningStatus(ids(o.accept), "accepted").length}.`);
+    if (o.reject) console.log(`Rejected ${ledger.setLearningStatus(ids(o.reject), "rejected").length}.`);
+    for (const l of ledger.learnings()) console.log(`${l.id.padEnd(6)} ${l.status.padEnd(9)} ${l.text}`);
   });
 
 function withLock(ledger: Ledger, command: string, fn: () => void): void {
