@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Phases 0 (foundations, spikes) and 1 (MVP: one human, local git, one sprint) are built; Phase 2 (dashboard, daemon) is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/phase-0-report.md` and `docs/spikes/phase-1-exit.md`.
+Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) and 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints) are built; Phase 3 (cloud git) is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md`, `phase-2-exit.md`).
 
 ## Commands
 
@@ -19,10 +19,11 @@ npm run lint                   # eslint + prettier --check (npm run format to fi
 npm run test:contract          # real claude/agy CLIs; costs money/quota; opt-in via MOZART_CONTRACT=1
 npm run spike:harness          # Phase 0 reliability spike (real runs; flags --runs --harness --budget)
 npm run spike:merge            # Phase 0 parallel worktree + merge spike (real runs)
-node src/cli/mozart.ts --help  # init, chat pm, approve, plan, run, answer/retry/cancel, status, board, report
+node src/cli/mozart.ts --help  # init, chat pm, approve, plan, run, serve, answer/allow/retry/cancel, status, board, report
+node bin/mozart-demo.ts <dir>  # a fake-harness demo project to try the dashboard on (then `mozart serve --cwd <dir>`)
 ```
 
-A project's flow: `mozart init` → `chat pm [--brief f]` → `approve features` → `plan` → `approve sprint` → `run` (foreground; re-run to resume) → `status` / `report`.
+A project's flow: `mozart init` → `chat pm [--brief f]` → `approve features` → `plan` → `approve sprint` → `run` (foreground; re-run to resume) → `status` / `report`. Later sprints: `chat pm` (steer: change the features) → `approve features` → `plan --next` → `approve sprint` → `run`. `mozart serve` does all of it from the dashboard.
 
 Because of type stripping, source must use erasable TypeScript only (`erasableSyntaxOnly`): no enums, namespaces or constructor parameter properties. Relative imports carry the `.ts` extension.
 
@@ -35,6 +36,14 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 - **Ledger is the source of truth** (`src/ledger/`): plain files under `.mozart/` written only through `Ledger` (atomic writes, append-only `events.jsonl`, `runs/R-*/`, a lock file), plus a derived `node:sqlite` index (`index.ts`) rebuilt when the files change. Story status changes only through `transition()` (`src/workflow/story-machine.ts`). Config: `config/team.default.yaml` deep-merged with `.mozart/team.yaml` (`src/config/team.ts`); `.mozart/project.yaml` (`src/config/project.ts`).
 - **Workflow** (`src/workflow/`): `planning.ts` (TM design, SM backlog, validation in `backlog.ts` with repair rounds), `gates.ts` (G1–G3 derived from events), `engine.ts` (`mozart run`: next action per story from its status; serial merge queue; budgets; rate-limit backoff; crash recovery), `human.ts` (answer/retry/cancel). Every agent run goes through `runRole` (`runner.ts`), which records the run and enforces writes. Prompts are assembled by `src/context/broker.ts` (capped sections). `src/report/` computes metrics; agents only write narrative around them.
 - Role prompts are in `prompts/*.md`; `src/roles.ts` appends the result contract to them.
+- **Server** (`src/server/`): `serve.ts` (`Serve`: HTTP API, commands, the engine loop that waits for a wake, CLI forwarding through the lock file's port and token), `state.ts` (the dashboard's projections), `stream.ts` (SSE: tails `events.jsonl`, the live runs' `activity.jsonl`, the PM chat log), `static.ts` (type-stripped `web/` and the vendor import map). The PM conversation (`src/chat/pm-conversation.ts`) is shared by `chat pm` and the dashboard; `src/notify.ts` sends desktop and webhook notifications.
+
+## Web client (`web/`)
+
+- Preact + htm, no bundler. Files are TypeScript, type-stripped by the server on request, so the same erasable-syntax rule applies; imports carry `.ts`, and `preact`, `preact/hooks`, `htm`, `marked` resolve through the import map in `static.ts`. `npm run typecheck` checks `web/` with its own `tsconfig` (DOM lib).
+- Logic worth testing goes in pure functions in `web/lib/` (layout, charts, board columns, formatting), tested in `test/unit/web.test.ts`; views stay thin. `web/store.ts` holds the one store, fed by `/api/state` and SSE.
+- `html` (from `web/ui.ts`) reads a line break in a template as one space, as HTML does, except between two tags; htm alone drops it, which joins words when prettier wraps a template.
+- Check views visually against `bin/mozart-demo.ts` in both themes (`?theme=light|dark`).
 
 ## Testing conventions
 
@@ -43,9 +52,10 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 - Helpers live in `test/helpers/tmp.ts` (`tempRepo`, `tempDir`, `writeScenario`, `RESULT_DONE`, `story`) and `test/helpers/project.ts` (`fakeProject`: an initialised repo whose whole team runs on one fake scenario; `sprintProject`: the same with stories validated into an approved sprint).
 - A fake scenario serves every role, so give each turn a `when` that only its role's prompt matches (e.g. `"# Story S-001:"`, `"Role: Tester"`); system prompts are matched too. `once: true` plays a turn only once.
 - Use `globMatch` (`src/harness/profiles.ts`), not `path.matchesGlob`, for path rules: the latter never matches dot-files with `*`/`**`.
+- Server tests (`test/integration/serve.test.ts`) start `Serve` on port 0 with a short `pollMs` and poll `/api/state` with `until()`. The lock check skips the current process's pid, so to fake another live owner write the lock with `process.ppid`. Pass `""` (not `undefined`) to test a missing token.
 
 ## Decisions and docs
 
 - `docs/10-decisions-assumptions.md` tracks D1–D10; D1–D6 are decided. D2 is **Claude Code + agy** (Codex moved to Phase 5). When a decision changes, update its row there and every doc that depends on it.
 - Docs are numbered `NN-topic.md` and refer to each other by number; the README table indexes them. Prettier skips Markdown.
-- Harness CLI behaviour changes often. Doc 05's "Phase 0 notes" and the spike report record the observed quirks; check those before changing an adapter.
+- Harness CLI behaviour changes often. Doc 05's "Phase 0/1/2 notes" and the spike reports record the observed quirks; check those before changing an adapter.

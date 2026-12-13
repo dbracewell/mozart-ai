@@ -116,3 +116,10 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
 - **Rate limits** are recognised from the error text and reported as `rate_limited`: the scheduler pauses that harness (60 s, doubling, at most 15 min) and does not count an attempt.
 - **agy** sometimes refuses a `ReadFile` (the refusal carries no path); the review run fails and the scheduler's retry passes (2 of 23 agy runs in the exit run).
 - **Tested versions.** Claude Code 2.1.x and agy 1.5.x; `probe` notes when the installed version is outside the range.
+
+## Phase 2 notes (observed 2026-12-13)
+
+- **Claude Code resolves relative allow rules against the session's current directory**, which moves when the agent runs `cd` in Bash. In the Phase 2 exit run the Scrum Master ran `cd .mozart` and then every write to `.mozart/backlog/stories/` was refused, although `Edit(.mozart/backlog/**)` was allowed. Planner rules are now absolute: `Edit(//<run cwd>/<glob>)` (`//` marks an absolute path in Claude Code's rule syntax). `Write(...)` rules are not matched at all (the CLI warns); `Edit(...)` rules cover every file tool.
+- **Planners' shell is read-only, and compound commands are refused.** Claude Code asks for approval (which print mode turns into a denial) for commands with `${…}` expansions, `cd` before a git command, or several operations where one is not allowed. Planner runs recover with Read/Glob/Grep, at the cost of a few wasted turns.
+- **Per-run scratch directory.** `runRole` sets `TMPDIR` to `.mozart/runs/<id>/tmp` (gitignored) through `RunRequest.env` and deletes it after the run; the prompt tells agents to keep temporary files there.
+- **Activity log.** Besides the raw transcript, `runRole` writes `runs/<id>/activity.jsonl`: messages joined from text deltas (flushed at a sentence boundary every few seconds), one line per tool call (`summarizeToolInput`: Claude Code's `command`/`file_path`/…, agy's `CommandLine`/`Path`/`TargetFile`), file changes, errors, and usage at most every 5 s. The dashboard's Activity view and the SSE stream read it.

@@ -45,7 +45,7 @@
 
 | Component | Responsibility |
 |-----------|----------------|
-| **CLI** (`mozart`) | `init`, `team`, `plan`, `run`, `status`, `report`, `approve`, `chat pm`, `dashboard` |
+| **CLI** (`mozart`) | `init`, `team`, `plan`, `run`, `serve`, `status`, `report`, `approve`, `chat pm` |
 | **Web dashboard** | Local web app (localhost) showing board, DAG, activity, reports, approvals, PM chat |
 | **Workflow engine** | Drives project and story state machines (see 04-workflow) |
 | **Scheduler** | Computes ready stories from the DAG, assigns to free agents, enforces concurrency and budget |
@@ -127,7 +127,7 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 - Concurrency limit is global (e.g. 4) and per role (e.g. engineers 3, testers 1).
 - On restart, the daemon replays `events.jsonl`, marks orphaned runs as `interrupted`, and reschedules.
 
-**Phase 1 implementation.** There is no daemon yet (Phase 2). `mozart run` runs in the foreground: it drives the sprint until it is done, needs the human, or hits the sprint budget, then exits. Every step follows from the story's status in the ledger, so Ctrl-C (which cancels running agents and puts their stories back) or a crash is safe, and running `mozart run` again resumes. A `.mozart/lock` file (pid, taken over when the pid is dead) stops two commands from writing at once. The CLI:
+**Phase 1 implementation.** `mozart run` runs in the foreground: it drives the sprint until it is done, needs the human, or hits the sprint budget, then exits. Every step follows from the story's status in the ledger, so Ctrl-C (which cancels running agents and puts their stories back) or a crash is safe, and running `mozart run` again resumes. A `.mozart/lock` file (pid, taken over when the pid is dead) stops two commands from writing at once. The CLI:
 
 | Command | What it does |
 |---|---|
@@ -141,6 +141,19 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 | `mozart status [--json]`, `board`, `report [--no-agent]` | where things stand; the PM report with computed numbers |
 | `mozart learnings [--accept ids\|all] [--reject ids]` | review learnings agents recorded |
 | `mozart probe`, `mozart agent` | harness checks and one-shot runs, for debugging |
+| `mozart allow S-x [cmd]` | (Phase 2) add a denied command to `commands.allow`, answer the story and resume it |
+| `mozart plan --next` | (Phase 2) the next sprint: the TM updates the design for new features and open follow-ups, the SM adds stories (ids continue), `sprint-NN.yaml` |
+| `mozart chat pm --continue` | (Phase 2) with a product, a steering conversation: progress questions answered from Mozart's facts, product changes written to `features.md` (re-arms G1) |
+| `mozart serve [--port 4600] [--open] [--read-only]` | (Phase 2) the dashboard and the engine in one process |
+
+**Phase 2: `mozart serve`.** One long-running process per project serves the dashboard on `127.0.0.1` and runs the engine whenever there is work. When the engine stops (done, needs the human, budget), the loop waits for a wake: a dashboard command, or a change under `.mozart/backlog`. Pause and resume map to `engine.stop()` and the next wake.
+
+- **Lock and forwarding.** `serve` writes `{pid, command: "serve", port, token}` into `.mozart/lock`. While it holds the lock, `approve`, `answer`, `allow`, `retry`, `cancel` and `plan` in a terminal POST to its API instead of failing. `serve --read-only` attaches to a ledger that a `mozart run` in another terminal drives.
+- **HTTP API** (`src/server/serve.ts`). `GET /api/state` (gates, sprint, stories, needs-you, metrics, the engine's state: the same projections as the CLI), `/api/stories/S-x` (history, runs, reviews, diff against integration), `/api/runs[/R-x]` (record and activity), `/api/events`, `/api/activity`, `/api/docs/*` (whitelisted, no traversal), `/api/learnings`, `/api/follow-ups`, `/api/chat`. Commands are `POST /api/<command>`: approve, answer, allow, retry, cancel, pause, resume, plan, learnings, follow-ups, chat, chat-reset. Each records a `human.command` event. They need the per-server token in `x-mozart-token` (CSRF), and every request's `Host` must be the loopback address (DNS rebinding). Read-only mode refuses them.
+- **Live stream.** `GET /api/stream` is server-sent events: new `events.jsonl` lines, the live runs' `activity.jsonl`, PM chat messages and the engine's state, tailed by offset with a short poll, so serve and read-only mode work the same.
+- **Static client.** `web/` is TypeScript (Preact + htm, no bundler). The server strips types per file with `module.stripTypeScriptTypes` (cached by mtime) and maps `/vendor/*` to `node_modules` through an import map.
+- **Notifications** (`src/notify.ts`, `notifications:` in `project.yaml`): desktop (osascript / notify-send) and a Slack/Discord-compatible webhook, for pending gates, stories that need the human, budget stops, finished sprints and reports, once each.
+- **Several sprints.** Sprint ids increment; `sprint.approved` and `plan.ready` carry the sprint id, so G3 is per sprint; unfinished stories carry over; stories may depend on merged stories from earlier sprints.
 
 ## Agent contract (all roles)
 

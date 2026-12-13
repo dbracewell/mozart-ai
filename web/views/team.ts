@@ -15,9 +15,10 @@ export function Team() {
             <div class="agent-head">
               <span class=${`dot ${a.current ? "on" : ""}`} aria-hidden="true"></span>
               <b>${a.name}</b>
-              <span class="muted">${roleLabel(a.role)}</span>
             </div>
-            <div class="muted small">${a.harness}${a.model ? ` · ${a.model}` : ""}</div>
+            <div class="muted small">
+              ${[roleLabel(a.role), a.harness, a.model].filter(Boolean).join(" · ")}
+            </div>
             <div class="agent-now">
               ${a.current ? html`Working: <${StoryLink} id=${a.current.story} /> (${a.current.kind}) · <a href=${`#/run/${a.current.run}`}>${a.current.run}</a>` : html`<span class="muted">Idle</span>`}
             </div>

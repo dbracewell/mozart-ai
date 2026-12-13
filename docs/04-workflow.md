@@ -33,6 +33,8 @@
 5. Mozart computes **waves** (topological levels) and a sprint plan within capacity.
 6. **Gate G3 (light):** human sees the plan and DAG and clicks "start sprint" (can be auto).
 
+**Phase 2 implementation.** The plan names the **critical path** (the longest dependency chain by points), and the SM prompt asks for splits along interfaces (a client written against the API contract) so stories can run in parallel. **Later sprints:** `mozart plan --next` (or "Plan the next sprint" in the dashboard) runs when the features changed since the last plan or follow-ups are open. The TM gets the delta and updates the design; the SM writes only new stories, whose ids continue and which may depend on merged stories. Validation is as before, then `sprint-NN.yaml` takes the ready stories up to `workflow.sprint_points`, and G3 is asked again for that sprint. Stories that had started are protected: if the SM changes one, Mozart restores it.
+
 ## Phase 3 - Execute
 
 Scheduler loop:
@@ -51,6 +53,8 @@ while sprint not done:
 
 - **Dependency policy:** default is "start after dependency merged". An option allows "start after dependency done" by branching from the dependency's branch (stacked branches) for more parallelism at higher merge risk.
 - **Integration branch:** default `mozart/integration` (or `main` directly when configured). Merged work lands here; new worktrees branch from its tip.
+- **Questions are triaged (Phase 2).** When an engineer is blocked with questions, the SM answers what is reversible engineering (how to verify, which file, which approach the design allows) and escalates only with `escalate: product | permission | other`, which "Needs you" shows.
+- **Permission blocks (Phase 2).** An engineer whose command is denied ends `blocked` with `permission_requests`. The story waits with `escalation: permission`; `mozart allow S-x` (one click in the dashboard) adds the command to `commands.allow`, answers the story and resumes the engineer.
 - **Mozart checks, not the agent (Phase 1).** When an engineer reports `done`, Mozart commits any leftovers with the story prefix, requires at least one commit, and runs the project's test command itself. Red tests count as a failed attempt; the next attempt resumes the engineer's session with the failing output.
 
 ## Phase 4 - Verify
@@ -61,6 +65,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - Security: reviews diff, runs scanners.
 - Reviewer: reviews code quality.
 - Any `fail` → story returns to `changes_requested` with findings attached; the same engineer (with prior context) gets a fix run. After `max_review_cycles` (default 2) → escalate to SM, then human.
+- Phase 2: findings from a *passing* review are kept. When the story merges they go to `.mozart/backlog/follow-ups.yaml` (story, role, finding, `open`), appear in `status`, the report and the dashboard, and are candidates for the next sprint's plan.
 - Phase 1: reviews of one story run one after another (reviews of different stories run in parallel). Mozart commits the tests a reviewer adds and re-runs the suite before accepting a `pass`. A review run that errors twice escalates the story. After `max_review_cycles` the story goes straight to the human.
 
 ## Phase 5 - Merge
@@ -75,6 +80,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 
 - PM produces a status report at sprint end, at milestones, on request, or on escalation. It covers progress vs. plan, demos/what changed, risks, decisions needed, cost.
 - SM runs a retro: what failed, why, what to change (prompts, story size, dependencies). Learnings go to memory.
+  - Phase 2: when a sprint is done the engine runs the SM retro (run kind `retro`, `workflow.retro`, default on). The SM accepts, merges or rejects each pending learning with a reason, writes `.mozart/reports/<sprint>-retro.md`, and proposes prompt changes as text only (never applied). The human can still accept or reject learnings (`mozart learnings`, or the dashboard).
 - The PM proposes the next sprint scope to the human; loop to Phase 2 (or Phase 1 for new features).
 
 ## Story state machine

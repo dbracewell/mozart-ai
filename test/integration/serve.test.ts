@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
 import { LAYOUT } from "../../src/ledger/ledger.ts";
 import { Serve, forwardToServe } from "../../src/server/serve.ts";
-import type { DashboardState } from "../../src/server/state.ts";
+import { buildState, type DashboardState } from "../../src/server/state.ts";
 import { WEB_DIR, stripped } from "../../src/server/static.ts";
 import { Engine } from "../../src/workflow/engine.ts";
 import { fakeProject, sprintProject, type FakeProject } from "../helpers/project.ts";
@@ -67,6 +67,32 @@ async function until<T>(f: () => Promise<T> | T, ok: (v: T) => boolean, ms = 10_
 }
 
 describe("mozart serve", () => {
+  it("shows review runs as current work (they are not the story's active run)", async () => {
+    const p = await sprintProject({ turns: [] }, [{ id: "S-001" }]);
+    const id = p.ledger.newRunId();
+    p.ledger.writeRun({
+      id,
+      kind: "review",
+      role: "tester",
+      agent: "tester",
+      harness: "agy",
+      story: "S-001",
+      cwd: ".worktrees/S-001",
+      started_at: new Date().toISOString(),
+    } as Parameters<typeof p.ledger.writeRun>[0]);
+    const st = buildState(p.ledger, p.project, p.team, { mode: "serve", engine: "running" });
+    expect(st.team.find((a) => a.name === "tester")?.current).toEqual({
+      story: "S-001",
+      kind: "review",
+      run: id,
+    });
+    expect(st.stories.find((s) => s.id === "S-001")?.active).toEqual({
+      run: id,
+      kind: "review",
+      agent: "tester",
+    });
+  });
+
   it("keeps a failed plan in Needs you until the next attempt", async () => {
     const p = await fakeProject({ turns: [] });
     const s = await start(p);

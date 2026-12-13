@@ -6,10 +6,10 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 
 ## Surfaces
 
-1. **Web dashboard** (`mozart dashboard` → `http://localhost:<port>`), live via SSE/WebSocket from the event log.
+1. **Web dashboard** (`mozart serve` → `http://127.0.0.1:4600/`), live via server-sent events from the event log and the runs' activity logs.
 2. **CLI** (`mozart status`, `mozart board`, `mozart report`) for terminal users.
 3. **Markdown reports** in `.mozart/reports/` (readable in any editor or forge).
-4. **Notifications** (later): desktop notification, Slack/Discord webhook, email for gates and escalations.
+4. **Notifications**: desktop notification and a Slack/Discord-compatible webhook for gates, questions, escalations, budget stops, finished sprints and reports (`notifications:` in `project.yaml`). Email is not built.
 
 ## Dashboard views
 
@@ -28,6 +28,8 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 | **Docs** | Rendered vision, features, designs, ADRs. |
 
 Suggested stack (TypeScript, decision D1): React + Vite front end, a small HTTP server in the daemon, Mermaid or React Flow (ELK layout) for the DAG, a lightweight chart library for burndown and costs. Read-only by default; write actions (approve, answer, pause, cancel) go through the same command API as the CLI.
+
+**What Phase 2 built.** Preact + htm with no build step: `web/*.ts` is type-stripped by the server, dependencies come from `node_modules` through an import map. The DAG layout (waves as columns, ordered to reduce crossings) and the charts (burndown with forecast, points and cost per sprint, cost by role/harness/story) are small pure functions in `web/lib/`, unit-tested, with no graph or chart library. Light and dark themes; status is never colour alone. Every view above is built except **Timeline / Gantt**; the Learnings view also lists follow-ups. Two more: **Run** (the run record, its activity and the transcript path) and **PM chat**, where the PM answers from Mozart's computed facts and edits `features.md` for product changes, after which "Needs you" asks for G1 again. "Needs you" shows each item with its action: approve with links to what to review, an answer box, "Allow and resume" for a denied command, retry/cancel, "Plan again" for a failed plan; when nothing is pending it shows the next step ("Plan the next sprint"). Write actions need the server's token and are refused in `--read-only` mode.
 
 ## PM status report
 

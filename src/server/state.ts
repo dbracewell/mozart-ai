@@ -131,7 +131,14 @@ export function buildState(
 
   const agentRuns = new Map<string, RunRecord[]>();
   for (const r of runs) agentRuns.set(r.agent, [...(agentRuns.get(r.agent) ?? []), r]);
-  const active = new Map(stories.filter((s) => s.active).map((s) => [s.active!.agent, s]));
+  // What each agent is doing now. Implement runs are on the story (`active`); review, triage and
+  // merge runs are not, so read every run that has not finished (as the live stream does).
+  const live = runs.filter((r) => !r.finished_at && r.story);
+  const liveByAgent = new Map<string, { story: string; kind: string; run: string }>(
+    live.map((r) => [r.agent, { story: r.story!, kind: r.kind, run: r.id }]),
+  );
+  for (const s of stories)
+    if (s.active) liveByAgent.set(s.active.agent, { story: s.id, kind: s.active.kind, run: s.active.run });
 
   return {
     project: project.project,
@@ -159,7 +166,12 @@ export function buildState(
       needs: s.needs,
       areas: s.areas,
       assignee: s.assignee,
-      active: s.active,
+      active:
+        s.active ??
+        live
+          .filter((r) => r.story === s.id)
+          .map((r) => ({ run: r.id, kind: r.kind, agent: r.agent }))
+          .at(-1),
       awaiting_human: s.awaiting_human,
       escalation: s.escalation,
       sprint: inSprint.get(s.id),
@@ -169,13 +181,12 @@ export function buildState(
     })),
     team: team.agents.map((a) => {
       const rs = agentRuns.get(a.name) ?? [];
-      const cur = active.get(a.name);
       return {
         name: a.name,
         role: a.role,
         harness: short(a.harness),
         model: a.model,
-        current: cur?.active && { story: cur.id, kind: cur.active.kind, run: cur.active.run },
+        current: liveByAgent.get(a.name),
         runs: rs.length,
         succeeded: rs.filter((r) => r.outcome === "completed" && r.status !== "failed").length,
         costUsd: rs.reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0),
