@@ -1,6 +1,7 @@
 // Runs an agent to completion with the result-block contract: one repair turn if the result block
 // is missing or invalid, then give up (docs/02-architecture.md, "Agent contract").
 import { repairPrompt } from "../result/extract.ts";
+import { newViolations, revertPaths, takeWriteSnapshot } from "./profiles.ts";
 import type { HarnessAdapter, HarnessEvent, RunRequest, RunResult, Usage } from "./types.ts";
 
 export interface AgentRunOutcome {
@@ -33,6 +34,30 @@ export async function runAgent(
     return handle.result;
   };
 
+  const snap = req.enforceWrites ? await takeWriteSnapshot(req.cwd) : undefined;
+  const out = await withRepair(once, req);
+  if (snap) {
+    const violations = await newViolations(req.cwd, req.permissions, snap, req.enforceWrites?.ignore);
+    if (violations.length) {
+      // Docs 05: where a harness cannot restrict writes, Mozart rejects the run after the fact (H3).
+      await revertPaths(req.cwd, snap.base, violations);
+      out.result = {
+        ...out.result,
+        outcome: "failed",
+        reason: "write_violation",
+        violations,
+        agentResult: undefined,
+        agentResultError: `changed files outside its permissions (reverted): ${violations.join(", ")}`,
+      };
+    }
+  }
+  return out;
+}
+
+async function withRepair(
+  once: (r: RunRequest) => Promise<RunResult>,
+  req: RunRequest,
+): Promise<AgentRunOutcome> {
   const first = await once(req);
   if (first.outcome !== "completed" || first.agentResult || !first.sessionId) {
     return { result: first, repaired: false, usage: first.usage, durationMs: first.durationMs };

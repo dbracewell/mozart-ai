@@ -7,6 +7,8 @@ export interface PermissionProfile {
   name: ProfileName;
   /** Globs (relative to cwd) the agent may write. Enforced after the run by diffing the worktree. */
   writePaths: string[];
+  /** Globs never writable even if writePaths match (e.g. the ledger, for engineers). */
+  denyPaths?: string[];
   /** May the agent run shell commands at all? Fine-grained command lists are a Phase 1 concern. */
   shell: "none" | "read_only" | "build_test";
 }
@@ -18,6 +20,8 @@ export interface Capabilities {
   authenticated?: boolean;
   /** Free-form notes from the probe (missing features, auth hints). */
   notes: string[];
+  /** How to read reported cost: billed (API key), notional (subscription, list price), unknown (none). */
+  costBasis?: "billed" | "notional" | "unknown";
 }
 
 export interface RunRequest {
@@ -31,8 +35,17 @@ export interface RunRequest {
   timeoutSec: number;
   /** Kill the run if no output arrives for this long. Defaults to timeoutSec. */
   stallSec?: number;
-  /** Kill the run once reported cost passes this. Only works for harnesses that report cost. */
+  /** Kill the run once reported (or estimated) cost passes this. */
   budgetUsd?: number;
+  /** Kill the run once output tokens pass this: the budget for harnesses that report no cost. */
+  budgetOutputTokens?: number;
+  /** Shell command prefixes the agent may run, where the harness can restrict them. */
+  allowedCommands?: string[];
+  /**
+   * Check after the run that only paths the profile allows changed; revert the rest and fail the run.
+   * `ignore` lists globs Mozart itself writes (ledger files) that are never violations.
+   */
+  enforceWrites?: { ignore?: string[] };
   /** Extra environment for the child. The base environment is filtered (see process.ts). */
   env?: Record<string, string>;
   /** If set, every raw stdout line is appended here. */
@@ -55,7 +68,8 @@ export interface Usage {
   costUsd?: number;
 }
 
-export type RunOutcome = "completed" | "failed" | "timeout" | "stalled" | "budget_exceeded" | "cancelled";
+export type RunOutcome =
+  "completed" | "failed" | "timeout" | "stalled" | "budget_exceeded" | "cancelled" | "rate_limited";
 
 export interface RunResult {
   outcome: RunOutcome;
@@ -65,6 +79,10 @@ export interface RunResult {
   agentResult?: AgentResult;
   /** Why agentResult is missing, if it is. */
   agentResultError?: string;
+  /** Machine-readable cause of a failure: write_violation, denied_actions, harness error text, ... */
+  reason?: string;
+  /** Paths the run changed outside its profile (already reverted). */
+  violations?: string[];
   usage: Usage;
   durationMs: number;
   stderr: string;

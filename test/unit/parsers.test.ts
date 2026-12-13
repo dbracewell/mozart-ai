@@ -80,7 +80,7 @@ describe("AgyStreamParser", () => {
     const evs = replay(p, fixture("agy/shell-denied.jsonl"));
     expect(evs).toContainEqual({ type: "tool_result", tool: "run_command", ok: false });
     expect(p.deniedActions).toEqual(["command:Bash"]);
-    expect(p.reportedError()).toBeUndefined();
+    expect(p.reportedError()).toBe("denied_actions: command:Bash"); // H4: refusal + empty reply = failure
     expect(extractFromText(p.finalText()).ok).toBe(false);
   });
 
@@ -137,5 +137,76 @@ describe("apiKeyOverrideNotes", () => {
     expect(apiKeyOverrideNotes({ ANTHROPIC_AUTH_TOKEN: "x" }, "api_key")).toEqual([
       "ANTHROPIC_AUTH_TOKEN set: runs bill the API per token",
     ]);
+  });
+});
+
+describe("Claude live cost estimate (H1)", () => {
+  it("estimates cost from per-message usage before the result record arrives", () => {
+    const lines = fixture("claude-code/write-file.jsonl");
+    const p = new ClaudeStreamParser("/work/repo");
+    replay(
+      p,
+      lines.filter((l) => !l.includes('"type":"result"')),
+    );
+    const estimate = p.usage().costUsd!;
+    expect(estimate).toBeGreaterThan(0);
+    // The estimate is in the right range of the reported total ($0.0836).
+    expect(estimate).toBeGreaterThan(0.0836 / 4);
+    expect(estimate).toBeLessThan(0.0836 * 4);
+    replay(
+      p,
+      lines.filter((l) => l.includes('"type":"result"')),
+    );
+    expect(p.usage().costUsd).toBeCloseTo(0.0836, 3);
+  });
+
+  it("emits running estimates on usage events", () => {
+    const p = new ClaudeStreamParser("/work/repo", "sonnet");
+    const evs = replay(p, fixture("claude-code/budget-error.jsonl"));
+    const firstUsage = evs.find((e) => e.type === "usage" && e.inputTokens > 0);
+    expect(firstUsage && firstUsage.type === "usage" && firstUsage.costUsd).toBeGreaterThan(0.001);
+  });
+});
+
+describe("pricing and version pins", async () => {
+  const { priceFor, estimateCost, FALLBACK_PRICE } = await import("../../src/harness/pricing.ts");
+  const { versionNote } = await import("../../src/harness/probe.ts");
+  it("prices aliases and full ids", () => {
+    expect(priceFor("sonnet").output).toBe(10);
+    expect(priceFor("claude-opus-5-5").input).toBe(4);
+    expect(priceFor("claude-haiku-5-5").output).toBe(0.5);
+    expect(priceFor("something-new")).toBe(FALLBACK_PRICE);
+    expect(estimateCost("sonnet", { input: 1e6, output: 1e6, cacheRead: 1e6, cacheWrite: 1e6 })).toBeCloseTo(
+      2 + 10 + 0.1 + 2.5,
+    );
+  });
+  it("warns outside the tested range", () => {
+    const r = { min: "2.1.0", below: "2.2.0" };
+    expect(versionNote("2.1.346", r)).toBeUndefined();
+    expect(versionNote("2.2.0", r)).toMatch(/outside the tested range/);
+    expect(versionNote("1.9.9", r)).toMatch(/outside/);
+    expect(versionNote(undefined, r)).toBe("version unknown");
+  });
+});
+
+describe("command allow-lists", () => {
+  const base = { cwd: "/w", prompt: "p", timeoutSec: 1 };
+  it("limits Claude engineers to the project's commands plus git and safe tools", () => {
+    const a = claudeArgs({
+      ...base,
+      permissions: PROFILES.engineer,
+      allowedCommands: ["npm test", "npm install"],
+    });
+    expect(a).toContain("Bash(npm test:*)");
+    expect(a).toContain("Bash(npm install:*)");
+    expect(a).toContain("Bash(git commit:*)");
+    expect(a).not.toContain("Bash");
+  });
+  it("keeps plain Bash when no commands are configured", () => {
+    expect(claudeArgs({ ...base, permissions: PROFILES.engineer })).toContain("Bash");
+  });
+  it("gives planners no shell at all", () => {
+    const a = claudeArgs({ ...base, permissions: PROFILES.planner, allowedCommands: ["npm test"] });
+    expect(a.some((x) => x.startsWith("Bash"))).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 // Named permission profiles (examples/team.default.yaml) and after-the-fact write enforcement.
-import { matchesGlob } from "node:path";
-import { changedPaths } from "../git/git.ts";
+import { rmSync } from "node:fs";
+import { join, matchesGlob } from "node:path";
+import { changedPaths, git, gitTry } from "../git/git.ts";
 import type { PermissionProfile, ProfileName } from "./types.ts";
 
 export const PROFILES: Record<ProfileName, PermissionProfile> = {
@@ -15,10 +16,11 @@ export const PROFILES: Record<ProfileName, PermissionProfile> = {
     ],
     shell: "read_only",
   },
-  engineer: { name: "engineer", writePaths: ["**"], shell: "build_test" },
+  engineer: { name: "engineer", writePaths: ["**"], denyPaths: [".mozart/**"], shell: "build_test" },
   reviewer: {
     name: "reviewer",
-    writePaths: ["test/**", "tests/**", "**/*.test.*", "**/*_test.*"],
+    writePaths: ["test/**", "tests/**", "**/*.test.*", "**/*_test.*", "**/test_*.py", "spec/**"],
+    denyPaths: [".mozart/**"],
     shell: "build_test",
   },
 };
@@ -28,6 +30,7 @@ const ALWAYS_ALLOWED = [".mozart-result.json"];
 
 export function isAllowedWrite(profile: PermissionProfile, path: string): boolean {
   if (ALWAYS_ALLOWED.includes(path)) return true;
+  if (profile.denyPaths?.some((g) => matchesGlob(path, g))) return false;
   return profile.writePaths.some((g) => matchesGlob(path, g));
 }
 
@@ -42,4 +45,42 @@ export async function writeViolations(
 ): Promise<string[]> {
   const paths = await changedPaths(cwd, base);
   return paths.filter((p) => !isAllowedWrite(profile, p));
+}
+
+/** Restores `paths` to their content at `base` (deleting those that did not exist there). */
+export async function revertPaths(cwd: string, base: string, paths: string[]): Promise<void> {
+  for (const p of paths) {
+    const existed = await gitTry(cwd, ["cat-file", "-e", `${base}:${p}`]);
+    if (existed.ok) await git(cwd, ["checkout", base, "--", p]);
+    else {
+      await gitTry(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", p]);
+      rmSync(join(cwd, p), { force: true });
+    }
+  }
+}
+
+/** Writes a run made, compared with a snapshot taken before it. */
+export interface WriteSnapshot {
+  base: string;
+  before: Set<string>;
+}
+
+export async function takeWriteSnapshot(cwd: string): Promise<WriteSnapshot | undefined> {
+  const head = await gitTry(cwd, ["rev-parse", "HEAD"]);
+  if (!head.ok) return undefined; // not a git repo (or no commits): nothing to enforce against
+  const base = head.stdout.trim();
+  return { base, before: new Set(await changedPaths(cwd, base)) };
+}
+
+/** Paths changed since the snapshot that the profile does not allow (minus Mozart's own files). */
+export async function newViolations(
+  cwd: string,
+  profile: PermissionProfile,
+  snap: WriteSnapshot,
+  ignore: string[] = [],
+): Promise<string[]> {
+  const now = await changedPaths(cwd, snap.base);
+  return now.filter(
+    (p) => !snap.before.has(p) && !isAllowedWrite(profile, p) && !ignore.some((g) => matchesGlob(p, g)),
+  );
 }

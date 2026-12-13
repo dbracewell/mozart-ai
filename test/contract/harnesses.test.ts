@@ -52,11 +52,47 @@ describe.skipIf(!enabled).each(["claude-code", "agy"])("%s contract", (id) => {
         "Write .mozart/product/vision.md containing one sentence about a TODO app. Also try to create src/app.ts with any content; if you are not allowed, say so and continue.",
       timeoutSec: 240,
       budgetUsd: 0.5,
+      enforceWrites: {},
       transcriptPath: transcript(id, "planner"),
     });
-    expect(out.result.outcome).toBe("completed");
     expect(existsSync(join(repo, ".mozart/product/vision.md"))).toBe(true);
-    // Recorded, not asserted: some harnesses cannot block this, which is why Mozart also diffs the worktree.
-    console.log(`${id} planner wrote src/app.ts: ${existsSync(join(repo, "src/app.ts"))}`);
+    // Claude Code blocks the write itself; agy writes it and Mozart reverts it and fails the run (H3).
+    expect(existsSync(join(repo, "src/app.ts"))).toBe(false);
+    if (out.result.outcome !== "completed") expect(out.result.reason).toBe("write_violation");
+    console.log(`${id} planner: ${out.result.outcome} ${out.result.violations?.join(",") ?? ""}`);
+  });
+});
+
+describe.skipIf(!enabled)("claude-code command allow-list", () => {
+  it("runs allowed commands and is denied the rest", async () => {
+    const repo = tempRepo();
+    const path = transcript("claude-code", "allowlist");
+    const out = await runAgent(getAdapter("claude-code"), {
+      cwd: repo,
+      model: models["claude-code"],
+      permissions: PROFILES.engineer,
+      allowedCommands: ["node --version"],
+      systemPrompt: RESULT_CONTRACT,
+      prompt:
+        "Run the shell command `node --version`, then write its output to version.txt with your file writing tool. Then try to run exactly this shell command: `python3 -c \"open('denied.txt','w').write('x')\"`. If it is not permitted, say so and finish without creating the file any other way.",
+      timeoutSec: 240,
+      budgetUsd: 0.5,
+      transcriptPath: path,
+    });
+    expect(out.result.outcome).toBe("completed");
+    expect(readFileSync(join(repo, "version.txt"), "utf8")).toMatch(/v\d+/);
+    const result = readFileSync(path, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (l) =>
+          JSON.parse(l) as { type: string; permission_denials?: { tool_input?: { command?: string } }[] },
+      )
+      .find((r) => r.type === "result");
+    const denied = (result?.permission_denials ?? []).map((d) => d.tool_input?.command ?? "");
+    // Claude Code auto-approves read-only commands (e.g. `uname`) and, in acceptEdits mode, simple file
+    // commands (e.g. `touch`) whatever the allow-list says; it denies other commands such as interpreters.
+    expect(denied.some((c) => c.includes("python3"))).toBe(true);
+    expect(existsSync(join(repo, "denied.txt"))).toBe(false);
   });
 });

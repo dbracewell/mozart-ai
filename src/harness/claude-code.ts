@@ -6,7 +6,8 @@
 //   {type:"rate_limit_event",...}
 //   {type:"result",subtype:"success"|"error_*",is_error,result,session_id,total_cost_usd,usage,errors?}
 import { isAbsolute, relative } from "node:path";
-import { execProbe, firstVersion } from "./probe.ts";
+import { estimateCost, type TokenCounts } from "./pricing.ts";
+import { execProbe, firstVersion, versionNote, type TestedRange } from "./probe.ts";
 import { spawnRun } from "./process.ts";
 import type {
   Capabilities,
@@ -38,11 +39,14 @@ export class ClaudeStreamParser implements StreamParser {
   private final: string | undefined;
   private session: string | undefined;
   private running: Usage = { inputTokens: 0, outputTokens: 0 };
+  private tokens: TokenCounts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  private model: string | undefined;
   private total: Usage | undefined;
   private error: string | undefined;
 
-  constructor(cwd: string) {
+  constructor(cwd: string, model?: string) {
     this.cwd = cwd;
+    this.model = model;
   }
 
   push(line: string): HarnessEvent[] {
@@ -55,6 +59,7 @@ export class ClaudeStreamParser implements StreamParser {
     const evs: HarnessEvent[] = [];
     if (rec.type === "system" && rec.subtype === "init" && rec.session_id) {
       this.session = rec.session_id;
+      if (typeof rec.model === "string") this.model = rec.model;
       evs.push({ type: "session", sessionId: rec.session_id });
     } else if (rec.type === "assistant") {
       for (const c of rec.message?.content ?? []) {
@@ -73,11 +78,20 @@ export class ClaudeStreamParser implements StreamParser {
       const u: ClaudeUsage | undefined = rec.message?.usage;
       if (u) {
         const ev = { inputTokens: inputTokens(u), outputTokens: u.output_tokens ?? 0 };
+        this.tokens = {
+          input: this.tokens.input + (u.input_tokens ?? 0),
+          output: this.tokens.output + (u.output_tokens ?? 0),
+          cacheRead: this.tokens.cacheRead + (u.cache_read_input_tokens ?? 0),
+          cacheWrite: this.tokens.cacheWrite + (u.cache_creation_input_tokens ?? 0),
+        };
+        // Live estimate from list prices, so the budget stop works mid-run (H1).
+        const estimate = estimateCost(this.model, this.tokens);
         this.running = {
           inputTokens: this.running.inputTokens + ev.inputTokens,
           outputTokens: this.running.outputTokens + ev.outputTokens,
+          costUsd: estimate,
         };
-        evs.push({ type: "usage", ...ev });
+        evs.push({ type: "usage", ...ev, costUsd: estimate });
       }
     } else if (rec.type === "user") {
       for (const c of rec.message?.content ?? []) {
@@ -122,14 +136,31 @@ export class ClaudeStreamParser implements StreamParser {
 }
 
 /** Permission profile → Claude Code flags. Write paths are also enforced after the run. */
-export function claudePermissionArgs(p: PermissionProfile): string[] {
+/** Git commands every shell-using role may run: inspecting and committing its own worktree. */
+export const GIT_COMMANDS = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
+
+/** Shell builtins and read-only tools that are safe in any worktree. */
+export const SAFE_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "find", "mkdir", "test"];
+
+/**
+ * Permission profile → Claude Code flags. Write paths are also enforced after the run. With
+ * `commands`, Bash is limited to those command prefixes plus git and safe read-only tools; without,
+ * Bash is unrestricted (Phase 0 behaviour).
+ */
+export function claudePermissionArgs(p: PermissionProfile, commands?: string[]): string[] {
   if (p.name === "planner") {
     const writes = p.writePaths.flatMap((g) => [`Write(${g})`, `Edit(${g})`]);
     // In print mode, tools not allowed here are denied rather than prompted.
     return ["--permission-mode", "default", "--allowedTools", "Read", "Grep", "Glob", ...writes];
   }
   const tools = ["Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"];
-  if (p.shell !== "none") tools.push("Bash");
+  if (p.shell !== "none") {
+    if (commands?.length) {
+      const prefixes = [...new Set([...commands, ...GIT_COMMANDS, ...SAFE_COMMANDS])];
+      tools.push(...prefixes.map((c) => `Bash(${c.trim()}:*)`));
+    } else tools.push("Bash");
+  }
+  // acceptEdits auto-approves edits; Bash outside the allow-list is denied in print mode.
   return ["--permission-mode", "acceptEdits", "--allowedTools", ...tools];
 }
 
@@ -139,7 +170,7 @@ export function claudeArgs(req: RunRequest): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
-    ...claudePermissionArgs(req.permissions),
+    ...claudePermissionArgs(req.permissions, req.allowedCommands),
   ];
   if (req.model) args.push("--model", req.model);
   if (req.systemPrompt) args.push("--append-system-prompt", req.systemPrompt);
@@ -160,6 +191,9 @@ export function apiKeyOverrideNotes(env: NodeJS.ProcessEnv, authMethod: string |
   return [authMethod === "claude.ai" ? `${note}, not your claude.ai subscription; unset to use it` : note];
 }
 
+/** Versions the adapter's parser and flags were checked against (contract tests, fixtures). */
+export const CLAUDE_TESTED: TestedRange = { min: "2.1.0", below: "2.2.0" };
+
 export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly id = "claude-code";
   private readonly bin: string;
@@ -171,11 +205,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
     const caps: Capabilities = { id: this.id, installed: true, version: firstVersion(v.stdout), notes: [] };
+    const vn = versionNote(caps.version, CLAUDE_TESTED);
+    if (vn) caps.notes.push(vn);
     const auth = await execProbe(this.bin, ["auth", "status"]);
     try {
       const j = JSON.parse(auth.stdout) as { loggedIn?: boolean; authMethod?: string };
       caps.authenticated = j.loggedIn === true;
       if (j.authMethod) caps.notes.push(`auth: ${j.authMethod}`);
+      // Subscription logins report list-price cost that is never billed (H8).
+      caps.costBasis = j.authMethod === "claude.ai" ? "notional" : "billed";
       caps.notes.push(...apiKeyOverrideNotes(process.env, j.authMethod));
     } catch {
       caps.notes.push("could not read `claude auth status`");
@@ -199,7 +237,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           "HTTPS_PROXY",
           "NO_PROXY",
         ],
-        parser: new ClaudeStreamParser(req.cwd),
+        parser: new ClaudeStreamParser(req.cwd, req.model),
       },
       req,
     );

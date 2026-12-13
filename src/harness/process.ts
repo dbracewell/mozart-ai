@@ -54,6 +54,14 @@ export class EventQueue<T> implements AsyncIterable<T> {
   }
 }
 
+/** Rate and usage limits: retry later rather than counting a failed attempt. */
+const RATE_LIMIT =
+  /rate[ _-]?limit|usage limit|too many requests|\b429\b|overloaded|quota (?:exceeded|exhausted)|resource[_ ]exhausted/i;
+
+export function isRateLimit(text: string): boolean {
+  return RATE_LIMIT.test(text);
+}
+
 export interface SpawnSpec {
   command: string;
   args: string[];
@@ -125,13 +133,11 @@ export function spawnRun(spec: SpawnSpec, req: RunRequest): RunHandle {
     transcript?.write(line + "\n");
     for (const ev of parser.push(line)) {
       events.push(ev);
-      if (
-        req.budgetUsd !== undefined &&
-        ev.type === "usage" &&
-        (parser.usage().costUsd ?? 0) > req.budgetUsd
-      ) {
+      if (ev.type !== "usage") continue;
+      const u = parser.usage();
+      if (req.budgetUsd !== undefined && (u.costUsd ?? 0) > req.budgetUsd) stop("budget_exceeded");
+      if (req.budgetOutputTokens !== undefined && u.outputTokens > req.budgetOutputTokens)
         stop("budget_exceeded");
-      }
     }
   });
 
@@ -161,6 +167,7 @@ export function spawnRun(spec: SpawnSpec, req: RunRequest): RunHandle {
     if (stopReason) outcome = stopReason;
     else if (spawnError || exitCode !== 0 || reported) outcome = "failed";
     else outcome = "completed";
+    if (outcome === "failed" && isRateLimit(`${reported ?? ""}\n${stderr}`)) outcome = "rate_limited";
 
     const finalText = parser.finalText();
     const res: RunResult = {
@@ -172,6 +179,8 @@ export function spawnRun(spec: SpawnSpec, req: RunRequest): RunHandle {
       durationMs: Date.now() - started,
       stderr: spawnError ? `${spawnError.message}\n${stderr}` : stderr,
     };
+    if (outcome !== "completed")
+      res.reason = stopReason ?? reported ?? spawnError?.message ?? `exit ${exitCode}`;
     if (outcome === "completed") {
       const ex = await extractResult(finalText, req.cwd);
       if (ex.ok) res.agentResult = ex.result;

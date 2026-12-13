@@ -20,3 +20,24 @@ export function execProbe(command: string, args: string[], timeoutMs = 30_000): 
 export function firstVersion(text: string): string | undefined {
   return text.match(/\d+\.\d+\.\d+/)?.[0];
 }
+
+function cmp(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  return 0;
+}
+
+/** The version range an adapter was tested with: [min, below) where `below` is exclusive. */
+export interface TestedRange {
+  min: string;
+  below: string;
+}
+
+/** A probe note when the installed version is outside the tested range, else undefined. */
+export function versionNote(version: string | undefined, tested: TestedRange): string | undefined {
+  if (!version) return "version unknown";
+  if (cmp(version, tested.min) < 0 || cmp(version, tested.below) >= 0)
+    return `version ${version} is outside the tested range ${tested.min} to <${tested.below}: run npm run test:contract before relying on it`;
+  return undefined;
+}

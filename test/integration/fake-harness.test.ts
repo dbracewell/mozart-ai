@@ -67,7 +67,7 @@ describe("fake harness supervision", () => {
     const evb = await collect(hb);
     const rb = await hb.result;
     expect(ra).toMatchObject({ outcome: "failed", exitCode: 3 });
-    expect(rb.outcome).toBe("failed");
+    expect(rb.outcome).toBe("rate_limited");
     expect(evb.at(-1)).toEqual({ type: "error", message: "rate limited" });
   });
 
@@ -157,5 +157,93 @@ describe("runAgent repair turn", () => {
     expect(out.result.agentResult).toBeUndefined();
     expect(out.result.agentResultError).toBe("no fenced JSON block found");
     expect(existsSync(join(d, "scenario.json.turn"))).toBe(true);
+  });
+});
+
+describe("M2 supervision", () => {
+  it("stops on the output-token budget (harnesses without cost)", async () => {
+    const d = tempDir();
+    const sc = writeScenario(d, {
+      turns: [
+        {
+          steps: [
+            { emit: "usage", input: 10, output: 600 },
+            { emit: "usage", input: 10, output: 600 },
+            { hang: true },
+          ],
+        },
+      ],
+    });
+    const res = await new FakeAdapter(sc).start(req(d, { budgetOutputTokens: 1000 })).result;
+    expect(res).toMatchObject({ outcome: "budget_exceeded", reason: "budget_exceeded" });
+  });
+
+  it("detects rate limits", async () => {
+    const { isRateLimit } = await import("../../src/harness/process.ts");
+    expect(isRateLimit("API Error: 429 Too Many Requests")).toBe(true);
+    expect(isRateLimit("You've hit your usage limit")).toBe(true);
+    expect(isRateLimit("TypeError: x is undefined")).toBe(false);
+  });
+});
+
+describe("write enforcement (H3)", () => {
+  it("reverts writes outside the profile and fails the run", async () => {
+    const { tempRepo } = await import("../helpers/tmp.ts");
+    const repo = tempRepo({ "src/app.js": "original\n", "test/a.test.js": "t\n" });
+    const d = tempDir();
+    const sc = writeScenario(d, {
+      turns: [
+        {
+          steps: [
+            { write: "test/b.test.js", content: "new test\n" },
+            { write: "src/app.js", content: "hacked\n" },
+            { write: "src/new.js", content: "new\n" },
+            { commit: "S-1: tests and more" },
+          ],
+          final: RESULT_DONE(),
+        },
+      ],
+    });
+    const out = await runAgent(
+      new FakeAdapter(sc),
+      req(repo, { permissions: PROFILES.reviewer, enforceWrites: {} }),
+    );
+    expect(out.result).toMatchObject({ outcome: "failed", reason: "write_violation" });
+    expect(out.result.violations).toEqual(["src/app.js", "src/new.js"]);
+    expect(readFileSync(join(repo, "src/app.js"), "utf8")).toBe("original\n");
+    expect(existsSync(join(repo, "src/new.js"))).toBe(false);
+    expect(readFileSync(join(repo, "test/b.test.js"), "utf8")).toBe("new test\n");
+  });
+
+  it("ignores files that were already changed and paths Mozart owns", async () => {
+    const { tempRepo } = await import("../helpers/tmp.ts");
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const repo = tempRepo();
+    writeFileSync(join(repo, "notes.txt"), "dirty before the run\n");
+    const d = tempDir();
+    const sc = writeScenario(d, {
+      turns: [
+        {
+          steps: [
+            { write: ".mozart/product/features.md", content: "# F\n" },
+            { write: ".mozart/events.jsonl", content: "{}\n" },
+          ],
+          final: RESULT_DONE(),
+        },
+      ],
+    });
+    mkdirSync(join(repo, ".mozart"), { recursive: true });
+    const out = await runAgent(
+      new FakeAdapter(sc),
+      req(repo, { permissions: PROFILES.planner, enforceWrites: { ignore: [".mozart/events.jsonl"] } }),
+    );
+    expect(out.result.outcome).toBe("completed");
+    expect(out.result.violations).toBeUndefined();
+  });
+
+  it("forbids engineers from writing the ledger", async () => {
+    const { isAllowedWrite } = await import("../../src/harness/profiles.ts");
+    expect(isAllowedWrite(PROFILES.engineer, "src/x.ts")).toBe(true);
+    expect(isAllowedWrite(PROFILES.engineer, ".mozart/backlog/stories/S-1.yaml")).toBe(false);
   });
 });

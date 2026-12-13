@@ -6,7 +6,7 @@
 //   {event:"result",result:{conversation_id,status:"SUCCESS"|"ERROR",response,error?,usage,denied_actions?}}
 // agy bills against a subscription quota and reports tokens but no cost.
 import { isAbsolute, relative } from "node:path";
-import { execProbe, firstVersion } from "./probe.ts";
+import { execProbe, firstVersion, versionNote, type TestedRange } from "./probe.ts";
 import { spawnRun } from "./process.ts";
 import type {
   Capabilities,
@@ -96,6 +96,9 @@ export class AgyStreamParser implements StreamParser {
       }
       for (const d of r.denied_actions ?? []) this.deniedActions.push(`${d.action}:${d.display_name ?? ""}`);
       if (r.status !== "SUCCESS") this.error = String(r.error ?? r.status ?? "error").split("\n")[0];
+      // A refused action ends the turn with an empty response while still reporting SUCCESS (H4).
+      else if (this.deniedActions.length && !String(r.response ?? "").trim())
+        this.error = `denied_actions: ${this.deniedActions.join(", ")}`;
     }
     return evs;
   }
@@ -141,6 +144,9 @@ export function agyArgs(req: RunRequest): string[] {
   return args;
 }
 
+/** Versions the adapter's parser and flags were checked against (contract tests, fixtures). */
+export const AGY_TESTED: TestedRange = { min: "1.5.0", below: "1.6.0" };
+
 export class AgyAdapter implements HarnessAdapter {
   readonly id = "agy";
   private readonly bin: string;
@@ -151,7 +157,15 @@ export class AgyAdapter implements HarnessAdapter {
   async probe(): Promise<Capabilities> {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
-    const caps: Capabilities = { id: this.id, installed: true, version: firstVersion(v.stdout), notes: [] };
+    const caps: Capabilities = {
+      id: this.id,
+      installed: true,
+      version: firstVersion(v.stdout),
+      notes: [],
+      costBasis: "unknown",
+    };
+    const vn = versionNote(caps.version, AGY_TESTED);
+    if (vn) caps.notes.push(vn);
     const usage = await execProbe(this.bin, ["usage"]);
     caps.authenticated = usage.ok && /Limit Remaining/.test(usage.stdout);
     caps.notes.push("no cost reporting (subscription quota)");
