@@ -61,6 +61,8 @@ export class Engine {
   /** Work in flight, keyed by story id, or `<id>:<role>` for a review (a story's reviews run in parallel). */
   private tasks = new Map<string, Promise<void>>();
   private busy = new Set<string>();
+  /** When each agent last started a run: work goes to the agent idle longest, so every agent gets some. */
+  private lastStarted = new Map<string, number>();
   private running = new Map<string, number>();
   private merging = false;
   private stopping = false;
@@ -329,6 +331,9 @@ export class Engine {
     const free = agentsFor(this.team, role).filter(
       (a) => !this.busy.has(a.name) && (this.pausedUntil.get(a.harness) ?? 0) <= t,
     );
+    // Never-used agents first (in team order), then the one idle longest: a fixed order would leave
+    // the last agents of a mixed team (say engineer-3 on another harness) without work.
+    free.sort((a, b) => (this.lastStarted.get(a.name) ?? -1) - (this.lastStarted.get(b.name) ?? -1));
     return free.find((a) => a.harness === preferHarness) ?? free[0];
   }
 
@@ -416,6 +421,7 @@ export class Engine {
     const agent = action.kind === "merge" ? undefined : action.agent;
     if (agent) {
       this.busy.add(agent.name);
+      this.lastStarted.set(agent.name, Date.now());
       this.running.set(agent.role, (this.running.get(agent.role) ?? 0) + 1);
     } else this.merging = true;
     const work = (async () => {

@@ -143,6 +143,22 @@ describe("engine", () => {
     expect(existsSync(join(p.repo, ".worktrees/S-001--security-engineer"))).toBe(false);
   });
 
+  it("gives work to the engineer idle longest, so a chain of stories spreads over the team", async () => {
+    const chain: StorySpec[] = [
+      { id: "S-001" },
+      { id: "S-002", depends_on: ["S-001"] },
+      { id: "S-003", depends_on: ["S-002"] },
+    ];
+    const p = await sprintProject({ turns: [eng("S-001"), eng("S-002"), eng("S-003")] }, chain, OPTS);
+    const { res } = await run(p);
+    expect(res.status).toBe("done");
+    const agents = p.ledger
+      .runs()
+      .filter((r) => r.kind === "implement")
+      .map((r) => r.agent);
+    expect(agents).toEqual(["engineer-1", "engineer-2", "engineer-3"]);
+  });
+
   it("respects max_parallel_runs", async () => {
     const stories = [{ id: "S-001" }, { id: "S-002" }, { id: "S-003" }];
     const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {
