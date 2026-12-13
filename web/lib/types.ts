@@ -145,6 +145,8 @@ export interface ServeStatus {
   engine: "running" | "idle" | "paused" | "planning" | "stopping" | "read_only";
   message?: string;
   planning?: boolean;
+  /** The PM is writing a status report. */
+  reporting?: boolean;
   chatBusy?: boolean;
 }
 

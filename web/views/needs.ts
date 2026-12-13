@@ -185,6 +185,14 @@ function Next({ st }: { st: DashboardState }) {
           : null
       }
       ${s.mode === "serve" && s.engine === "paused" ? html`<${Busy} onClick=${() => command("resume")}>Resume<//>` : null}
+      ${
+        g.sprintDone && s.mode === "serve" && s.engine === "idle"
+          ? html`<${Busy} kind="ghost" disabled=${!!s.reporting} onClick=${() => command("report")}
+                >${s.reporting ? "The PM is writing the report…" : "Write the PM report"}<//
+              >
+              <a class="btn ghost" href="#/chat">Change the features</a>`
+          : null
+      }
     </div>
     ${s.message && !waiting && s.engine === "idle" && s.message !== st.next ? html`<pre class="message">${s.message}</pre>` : null}
   </div>`;

@@ -9,7 +9,7 @@ import { CHAT_DIR, PmConversation, type TurnRunner } from "../chat/pm-conversati
 import { firstAgent, ROLE } from "../config/team.ts";
 import { Notifier, type NotifierOptions } from "../notify.ts";
 import { computeMetrics } from "../report/metrics.ts";
-import { facts } from "../report/report.ts";
+import { facts, writeReport } from "../report/report.ts";
 import { runRole, succeeded } from "../workflow/runner.ts";
 import type { Team } from "../config/team.ts";
 import { LedgerError, type Ledger } from "../ledger/ledger.ts";
@@ -74,6 +74,7 @@ export class Serve {
   private paused = false;
   private closing = false;
   private planning = false;
+  private reporting = false;
   private planFailure?: { message: string; run?: string; next: boolean };
   /** A command changed something since the engine last started. */
   private dirty = false;
@@ -116,6 +117,7 @@ export class Serve {
       engine: this.state,
       message: this.message,
       planning: this.planning,
+      reporting: this.reporting,
       planFailure: this.planFailure,
       chatBusy: this.chat?.isBusy ?? false,
     };
@@ -323,6 +325,24 @@ export class Serve {
           this.wakeUp();
         });
       return "Planning started: the Tech Manager and Scrum Master are at work (see the dashboard).";
+    },
+    report: () => {
+      if (this.engine) throw new CommandError("the sprint is running: the report waits until it stops", 409);
+      if (this.reporting) throw new CommandError("the PM is already writing a report", 409);
+      this.reporting = true;
+      this.setState(this.state, "The PM is writing the status report...");
+      void writeReport(this.rt, this.team)
+        .then(
+          (res) =>
+            [res.warning ? `warning: ${res.warning}` : "", `Wrote ${res.path}.`].filter(Boolean).join("\n"),
+          (e: unknown) => `The report failed: ${(e as Error).message}`,
+        )
+        .then((message) => {
+          this.reporting = false;
+          // Not this.changed(): nothing for the engine to do, and its loop would replace the message.
+          this.setState(this.state, message);
+        });
+      return "The PM is writing the status report (it appears under Docs).";
     },
     learnings: (b) => {
       const acc = strs(b.accept);

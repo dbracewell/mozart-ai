@@ -67,6 +67,29 @@ async function until<T>(f: () => Promise<T> | T, ok: (v: T) => boolean, ms = 10_
 }
 
 describe("mozart serve", () => {
+  it("writes the PM report from the dashboard", async () => {
+    const p = await fakeProject({
+      turns: [
+        {
+          when: "status report",
+          steps: [],
+          final: "## Summary\nAll merged.\n\n" + RESULT_DONE({ summary: "report" }),
+        },
+      ],
+    });
+    const s = await start(p);
+    expect((await post(s, "report", {})).status).toBe(200);
+    expect((await post(s, "report", {})).status).toBe(409);
+    const st = await until(
+      () => get<DashboardState>(s, "/api/state"),
+      (v) => !v.serve.reporting && /Wrote/.test(v.serve.message ?? ""),
+    );
+    const path = /Wrote (\S+?)\.?$/m.exec(st.serve.message!)![1]!;
+    expect(readFileSync(join(p.ledger.repo, ".mozart", path.replace(/^\.mozart\//, "")), "utf8")).toMatch(
+      /Status/,
+    );
+  });
+
   it("shows review runs as current work (they are not the story's active run)", async () => {
     const p = await sprintProject({ turns: [] }, [{ id: "S-001" }]);
     const id = p.ledger.newRunId();
