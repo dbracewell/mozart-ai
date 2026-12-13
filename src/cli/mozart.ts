@@ -8,7 +8,9 @@ import type { HarnessEvent } from "../harness/types.ts";
 import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
+import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
+import { answerStory, cancelStory, retryStory } from "../workflow/human.ts";
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
@@ -199,6 +201,84 @@ program
       ctx.ledger.releaseLock();
     }
   });
+
+program
+  .command("run")
+  .description(
+    "run the approved sprint until it is done or needs you (Ctrl-C stops cleanly; run again to resume)",
+  )
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const repo = resolve(o.cwd);
+    const ctx = await loadContext(repo, { probe: true, onEvent: progress });
+    ctx.ledger.acquireLock("run");
+    const engine = new Engine(ctx.rt, ctx.team, {
+      log: (l) => console.log(`[${new Date().toLocaleTimeString()}] ${l}`),
+    });
+    let interrupts = 0;
+    const onSigint = () => {
+      interrupts += 1;
+      if (interrupts > 1) process.exit(130);
+      console.log("\nStopping after cancelling running agents (Ctrl-C again to force)...");
+      engine.stop();
+    };
+    process.on("SIGINT", onSigint);
+    try {
+      const res = await engine.run();
+      console.log(`\n${res.message}`);
+      if (res.needsYou.length) console.log(`\nNeeds you:\n${res.needsYou.map((n) => `- ${n}`).join("\n")}`);
+      if (res.status === "not_ready") process.exitCode = 1;
+    } finally {
+      process.off("SIGINT", onSigint);
+      ctx.ledger.releaseLock();
+    }
+  });
+
+program
+  .command("answer")
+  .description("answer a blocked story's questions")
+  .argument("<story>", "story id, e.g. S-004")
+  .argument("<answer>", "your answer")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (id: string, answer: string, o: { cwd: string }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    withLock(ledger, "answer", () => console.log(answerStory(ledger, id, answer)));
+  });
+
+program
+  .command("retry")
+  .description("send an escalated or blocked story back to ready, with fresh retries")
+  .argument("<story>", "story id")
+  .option("--note <text>", "guidance for the next attempt")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (id: string, o: { cwd: string; note?: string }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    withLock(ledger, "retry", () => console.log(retryStory(ledger, id, o.note)));
+  });
+
+program
+  .command("cancel")
+  .description("cancel a story (its dependents will not start)")
+  .argument("<story>", "story id")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (id: string, o: { cwd: string }) => {
+    const { ledger, project } = await loadContext(resolve(o.cwd));
+    ledger.acquireLock("cancel");
+    try {
+      console.log(await cancelStory(ledger, project, id));
+    } finally {
+      ledger.releaseLock();
+    }
+  });
+
+function withLock(ledger: Ledger, command: string, fn: () => void): void {
+  ledger.acquireLock(command);
+  try {
+    fn();
+  } finally {
+    ledger.releaseLock();
+  }
+}
 
 function progress(run: RunRecord, ev: HarnessEvent): void {
   const line = describeEvent(run, ev);

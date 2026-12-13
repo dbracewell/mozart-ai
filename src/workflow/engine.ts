@@ -1,0 +1,798 @@
+// `mozart run`: the sprint loop (docs/04-workflow.md, "Phase 3 - Execute" to "Phase 5 - Merge").
+// Each story's next step follows from its status, so the loop can stop at any point (Ctrl-C, crash,
+// budget, nothing left to do) and resume from the ledger.
+import { existsSync, rmSync } from "node:fs";
+import { join, relative } from "node:path";
+import { allowedCommands } from "../config/project.ts";
+import { agentsFor, ROLE, type Agent, type Team } from "../config/team.ts";
+import { capTail, ContextBroker } from "../context/broker.ts";
+import { git, gitTry } from "../git/git.ts";
+import { finishConflictResolution, mergeStory, prepareConflictResolution, runShell } from "../git/merge.ts";
+import { commitAll, createStoryWorktree, removeWorktree, type StoryWorktree } from "../git/worktree.ts";
+import { byNaturalId } from "../ledger/ledger.ts";
+import type { Story, StoryNote } from "../ledger/schemas.ts";
+import { gateStatus } from "./gates.ts";
+import { Mutex } from "./mutex.ts";
+import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
+import { TERMINAL, transition } from "./story-machine.ts";
+
+export interface EngineOptions {
+  log?: (line: string) => void;
+  /** Base delay before retrying a harness that reported a rate limit. */
+  rateLimitBackoffMs?: number;
+}
+
+export type EngineStatus = "done" | "needs_you" | "budget" | "stopped" | "not_ready";
+
+export interface EngineSummary {
+  status: EngineStatus;
+  message: string;
+  needsYou: string[];
+}
+
+type Action =
+  | { kind: "implement"; agent: Agent }
+  | { kind: "review"; agent: Agent; role: string }
+  | { kind: "triage"; agent: Agent }
+  | { kind: "conflict"; agent: Agent }
+  | { kind: "merge" };
+
+const now = (): string => new Date().toISOString();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class Engine {
+  private readonly rt: Runtime;
+  private readonly team: Team;
+  private readonly log: (line: string) => void;
+  private readonly broker: ContextBroker;
+  private readonly controller = new AbortController();
+  private readonly gitLock = new Mutex();
+  private readonly backoffMs: number;
+
+  private stories = new Map<string, Story>();
+  private order: string[] = [];
+  private tasks = new Map<string, Promise<void>>();
+  private busy = new Set<string>();
+  private running = new Map<string, number>();
+  private merging = false;
+  private stopping = false;
+  private budgetHit = false;
+  private pausedUntil = new Map<string, number>();
+  private rateLimitHits = new Map<string, number>();
+  private storyCost = new Map<string, number>();
+  private sprintCost = 0;
+
+  constructor(rt: Runtime, team: Team, opts: EngineOptions = {}) {
+    this.rt = { ...rt, signal: this.controller.signal };
+    this.team = team;
+    this.log = opts.log ?? (() => {});
+    this.broker = new ContextBroker(rt.ledger, rt.project);
+    this.backoffMs = opts.rateLimitBackoffMs ?? 60_000;
+  }
+
+  private get ledger() {
+    return this.rt.ledger;
+  }
+  private get project() {
+    return this.rt.project;
+  }
+  private get integration() {
+    return this.project.git.integration_branch;
+  }
+
+  /** Graceful stop: cancels running agents; their stories go back to where they were. */
+  stop(): void {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.log("Stopping: cancelling running agents...");
+    this.controller.abort();
+  }
+
+  async run(): Promise<EngineSummary> {
+    const gates = gateStatus(this.ledger, this.project);
+    const sprint = this.ledger.currentSprint();
+    if (!sprint || !gates.planReady)
+      return this.summary("not_ready", "There is no sprint plan: run `mozart plan`.");
+    if (gates.designApprovalRequired && !gates.designApproved)
+      return this.summary("not_ready", "The design needs approval: `mozart approve design` (G2).");
+    if (!gates.sprintApproved)
+      return this.summary("not_ready", "The sprint is not approved: `mozart approve sprint` (G3).");
+
+    this.load(sprint.stories, sprint.waves);
+    await this.recover();
+    if (sprint.status === "planned") {
+      sprint.status = "started";
+      sprint.started_at = now();
+      this.ledger.writeSprint(sprint);
+      this.ledger.appendEvent("sprint.started", { data: { sprint: sprint.id } });
+    }
+    this.ledger.appendEvent("engine.started", { data: { pid: process.pid } });
+
+    for (;;) {
+      if (!this.stopping && !this.budgetHit) this.schedule();
+      if (this.tasks.size === 0) {
+        const wait = this.nextWake();
+        if (wait !== undefined && !this.stopping) {
+          this.log(`Rate limited: waiting ${Math.ceil(wait / 1000)}s before retrying...`);
+          await Promise.race([
+            sleep(wait),
+            new Promise((r) => this.controller.signal.addEventListener("abort", r)),
+          ]);
+          continue;
+        }
+        break;
+      }
+      await Promise.race(this.tasks.values());
+    }
+
+    const all = [...this.stories.values()];
+    const done = all.every((s) => TERMINAL.includes(s.status));
+    if (done && sprint.status !== "done") {
+      sprint.status = "done";
+      sprint.finished_at = now();
+      this.ledger.writeSprint(sprint);
+      this.ledger.appendEvent("sprint.done", { data: { sprint: sprint.id } });
+    }
+    this.ledger.appendEvent("engine.stopped", { data: { stopping: this.stopping, budget: this.budgetHit } });
+    if (this.stopping) return this.summary("stopped", "Stopped. Run `mozart run` to continue.");
+    if (done) return this.summary("done", `Sprint ${sprint.id} is done.`);
+    if (this.budgetHit)
+      return this.summary("budget", "The sprint budget is used up (budget.per_sprint_usd).");
+    return this.summary("needs_you", "Nothing more can run without you.");
+  }
+
+  // ---- state ----
+
+  private load(ids: string[], waves: string[][]): void {
+    const wave = new Map<string, number>();
+    waves.forEach((w, i) => w.forEach((id) => wave.set(id, i)));
+    for (const id of ids) this.stories.set(id, this.ledger.readStory(id));
+    this.order = [...ids].sort((a, b) => (wave.get(a) ?? 99) - (wave.get(b) ?? 99) || byNaturalId(a, b));
+    const sprintStart = this.ledger.currentSprint()?.started_at ?? "";
+    for (const r of this.ledger.runs()) {
+      const c = r.usage?.costUsd ?? 0;
+      if (r.story) this.storyCost.set(r.story, (this.storyCost.get(r.story) ?? 0) + c);
+      if (!sprintStart || r.started_at >= sprintStart) this.sprintCost += c;
+    }
+  }
+
+  private save(s: Story): void {
+    this.ledger.writeStory(s);
+  }
+
+  private to(s: Story, status: Story["status"], reason?: string): void {
+    transition(this.ledger, s, status, reason);
+    this.log(`${s.id} → ${status}${reason ? ` (${reason})` : ""}`);
+  }
+
+  private note(s: Story, kind: StoryNote["kind"], text: string): void {
+    s.notes.push({ at: now(), kind, text, delivered: false });
+  }
+
+  /** Puts stories and runs back in a consistent state after a crash. */
+  private async recover(): Promise<void> {
+    for (const r of this.ledger.runs()) {
+      if (r.finished_at) continue;
+      this.ledger.writeRun({ ...r, finished_at: now(), outcome: "interrupted" });
+      this.ledger.appendEvent("run.interrupted", { run: r.id, story: r.story });
+    }
+    for (const s of this.stories.values()) {
+      const active = s.active;
+      s.active = undefined;
+      if (s.status === "in_progress") {
+        const from = [...s.history].reverse().find((h) => h.to === "in_progress")?.from;
+        s.attempts.push({
+          at: now(),
+          run: active?.run ?? "unknown",
+          kind: "implement",
+          outcome: "interrupted",
+        });
+        await this.resetWorktree(s);
+        this.to(s, from === "changes_requested" ? "changes_requested" : "ready", "interrupted");
+      } else if (s.status === "merging") {
+        const wt = this.worktreeOf(s);
+        if (wt) {
+          await gitTry(wt.path, ["rebase", "--abort"]);
+          await this.resetWorktree(s);
+        }
+        this.to(s, "verified", "interrupted merge");
+      } else if (active) this.save(s);
+    }
+  }
+
+  // ---- scheduling ----
+
+  private depsMerged(s: Story): boolean {
+    return s.depends_on.every((d) => {
+      const dep = this.stories.get(d) ?? this.safeRead(d);
+      return dep?.status === "done" || dep?.status === "merged";
+    });
+  }
+
+  private safeRead(id: string): Story | undefined {
+    try {
+      return this.ledger.readStory(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private runningTotal(): number {
+    return [...this.running.values()].reduce((a, b) => a + b, 0);
+  }
+
+  private freeAgent(role: string, preferHarness?: string): Agent | undefined {
+    if (this.runningTotal() >= this.team.maxParallelRuns) return undefined;
+    if ((this.running.get(role) ?? 0) >= (this.team.roleLimits[role] ?? 1)) return undefined;
+    const t = Date.now();
+    const free = agentsFor(this.team, role).filter(
+      (a) => !this.busy.has(a.name) && (this.pausedUntil.get(a.harness) ?? 0) <= t,
+    );
+    return free.find((a) => a.harness === preferHarness) ?? free[0];
+  }
+
+  private reviewErrors(s: Story, role: string): number {
+    return s.reviews.filter((r) => r.cycle === s.review_cycles && r.role === role && r.verdict === "error")
+      .length;
+  }
+
+  private pendingReviews(s: Story): string[] {
+    const cur = s.reviews.filter((r) => r.cycle === s.review_cycles && r.verdict !== "error");
+    return s.needs.filter((role) => !cur.some((r) => r.role === role));
+  }
+
+  private nextAction(s: Story): Action | undefined {
+    switch (s.status) {
+      case "ready":
+        if (!this.depsMerged(s)) return undefined;
+      // falls through
+      case "changes_requested": {
+        const a = this.freeAgent(s.roles[0] ?? ROLE.engineer, s.session?.harness);
+        return a && { kind: "implement", agent: a };
+      }
+      case "in_review": {
+        for (const role of this.pendingReviews(s)) {
+          const a = this.freeAgent(role);
+          if (a) return { kind: "review", agent: a, role };
+        }
+        return undefined;
+      }
+      case "blocked": {
+        if (s.awaiting_human) return undefined;
+        const a = this.freeAgent(ROLE.sm);
+        return a && { kind: "triage", agent: a };
+      }
+      case "conflict": {
+        const a = this.freeAgent(s.roles[0] ?? ROLE.engineer);
+        return a && { kind: "conflict", agent: a };
+      }
+      case "verified":
+        return this.merging ? undefined : { kind: "merge" };
+      default:
+        return undefined;
+    }
+  }
+
+  private schedule(): void {
+    for (const id of this.order) {
+      if (this.tasks.has(id) || this.stopping || this.budgetHit) continue;
+      const s = this.stories.get(id)!;
+      const action = this.nextAction(s);
+      if (!action) continue;
+      if (action.kind !== "merge" && !this.withinBudget(s)) continue;
+      this.launch(s, action);
+    }
+  }
+
+  private launch(s: Story, action: Action): void {
+    const agent = action.kind === "merge" ? undefined : action.agent;
+    if (agent) {
+      this.busy.add(agent.name);
+      this.running.set(agent.role, (this.running.get(agent.role) ?? 0) + 1);
+    } else this.merging = true;
+    const work = (async () => {
+      switch (action.kind) {
+        case "implement":
+          return this.implement(s, action.agent);
+        case "review":
+          return this.review(s, action.agent, action.role);
+        case "triage":
+          return this.triage(s, action.agent);
+        case "conflict":
+          return this.resolveConflict(s, action.agent);
+        case "merge":
+          return this.merge(s);
+      }
+    })();
+    const task = work
+      .catch((e: unknown) => this.crashed(s, e))
+      .finally(() => {
+        if (agent) {
+          this.busy.delete(agent.name);
+          this.running.set(agent.role, (this.running.get(agent.role) ?? 1) - 1);
+        } else this.merging = false;
+        this.tasks.delete(s.id);
+      });
+    this.tasks.set(s.id, task);
+  }
+
+  /** An unexpected error in Mozart itself (not an agent failure): escalate the story so others go on. */
+  private crashed(s: Story, e: unknown): void {
+    const msg = (e as Error).stack ?? String(e);
+    this.log(`${s.id}: internal error: ${(e as Error).message}`);
+    this.ledger.appendEvent("engine.error", { story: s.id, data: { error: msg.slice(0, 2000) } });
+    s.active = undefined;
+    this.note(s, "prior_attempt", `Mozart hit an internal error: ${(e as Error).message}`);
+    try {
+      if (s.status === "in_progress") this.to(s, "failed", "internal error");
+      if (s.status === "merging") this.to(s, "escalated", "internal error during merge");
+      else if (!TERMINAL.includes(s.status) && s.status !== "escalated")
+        this.to(s, "escalated", "internal error");
+    } catch {
+      this.save(s);
+    }
+  }
+
+  // ---- budgets and rate limits ----
+
+  private withinBudget(s: Story): boolean {
+    const b = this.project.budget;
+    if (this.sprintCost >= b.per_sprint_usd) {
+      if (!this.budgetHit) {
+        this.budgetHit = true;
+        this.ledger.appendEvent("budget.exceeded", {
+          data: { scope: "sprint", spent: this.sprintCost, limit: b.per_sprint_usd },
+        });
+        this.log(
+          `Sprint budget reached ($${this.sprintCost.toFixed(2)} of $${b.per_sprint_usd}): no new runs.`,
+        );
+      }
+      return false;
+    }
+    const spent = this.storyCost.get(s.id) ?? 0;
+    if (spent >= b.per_story_usd) {
+      this.ledger.appendEvent("budget.exceeded", {
+        story: s.id,
+        data: { scope: "story", spent, limit: b.per_story_usd },
+      });
+      this.to(s, "escalated", `story budget used up ($${spent.toFixed(2)} of $${b.per_story_usd})`);
+      return false;
+    }
+    return true;
+  }
+
+  private runBudget(s: Story): number {
+    const b = this.project.budget;
+    const left = Math.min(
+      b.per_story_usd - (this.storyCost.get(s.id) ?? 0),
+      b.per_sprint_usd - this.sprintCost,
+    );
+    return Math.max(0.01, Math.min(b.per_run_usd, left));
+  }
+
+  private account(s: Story, res: RoleRunResult): void {
+    const c = res.usage.costUsd ?? 0;
+    this.storyCost.set(s.id, (this.storyCost.get(s.id) ?? 0) + c);
+    this.sprintCost += c;
+  }
+
+  /** True if the run hit a rate limit (the harness is paused and the story left as it was). */
+  private rateLimited(res: RoleRunResult, agent: Agent): boolean {
+    if (res.result.outcome !== "rate_limited") {
+      this.rateLimitHits.delete(agent.harness);
+      return false;
+    }
+    const n = (this.rateLimitHits.get(agent.harness) ?? 0) + 1;
+    this.rateLimitHits.set(agent.harness, n);
+    const wait = Math.min(this.backoffMs * 2 ** (n - 1), 15 * 60_000);
+    this.pausedUntil.set(agent.harness, Date.now() + wait);
+    this.ledger.appendEvent("harness.rate_limited", {
+      run: res.record.id,
+      data: { harness: agent.harness, wait_ms: wait },
+    });
+    this.log(`${agent.harness} is rate limited: pausing it for ${Math.round(wait / 1000)}s`);
+    return true;
+  }
+
+  private nextWake(): number | undefined {
+    const t = Date.now();
+    const waits = [...this.pausedUntil.values()].filter((u) => u > t).map((u) => u - t);
+    if (!waits.length) return undefined;
+    // Only worth waiting if some story could use a paused harness.
+    const blocked = [...this.stories.values()].some((s) =>
+      ["ready", "changes_requested", "in_review", "blocked", "conflict"].includes(s.status),
+    );
+    return blocked ? Math.min(...waits) + 50 : undefined;
+  }
+
+  // ---- worktrees ----
+
+  private worktreeOf(s: Story): StoryWorktree | undefined {
+    if (!s.worktree || !s.branch) return undefined;
+    const path = join(this.ledger.repo, s.worktree);
+    return existsSync(path) ? { story: s, path, branch: s.branch } : undefined;
+  }
+
+  private async resetWorktree(s: Story): Promise<void> {
+    const wt = this.worktreeOf(s);
+    if (!wt) return;
+    await gitTry(wt.path, ["reset", "-q", "--hard"]);
+    await gitTry(wt.path, ["clean", "-qfd"]);
+  }
+
+  /** The story's worktree, created from integration (with setup run) if it has none. */
+  private async ensureWorktree(s: Story): Promise<{ wt: StoryWorktree; setupError?: string }> {
+    const existing = this.worktreeOf(s);
+    if (existing) return { wt: existing };
+    const wt = await this.gitLock.run(async () => {
+      const path = join(this.ledger.repo, ".worktrees", s.id);
+      if (existsSync(path)) {
+        await gitTry(this.ledger.repo, ["worktree", "remove", "--force", path]);
+        rmSync(path, { recursive: true, force: true });
+        await git(this.ledger.repo, ["worktree", "prune"]);
+      }
+      return createStoryWorktree(this.ledger.repo, s, this.integration, {
+        prefix: this.project.git.branch_prefix,
+      });
+    });
+    s.branch = wt.branch;
+    s.worktree = relative(this.ledger.repo, wt.path);
+    this.save(s);
+    return { wt, setupError: await this.setup(wt.path) };
+  }
+
+  private async setup(path: string): Promise<string | undefined> {
+    const cmd = this.project.commands.setup;
+    if (!cmd) return undefined;
+    const r = await runShell(path, cmd, this.project.workflow.test_timeout_minutes * 60);
+    return r.code === 0 ? undefined : `setup command \`${cmd}\` failed:\n${capTail(r.output, 4000)}`;
+  }
+
+  private async runTests(path: string): Promise<string | undefined> {
+    const cmd = this.project.commands.test;
+    if (!cmd) return undefined;
+    const r = await runShell(path, cmd, this.project.workflow.test_timeout_minutes * 60);
+    if (r.code === 0) return undefined;
+    return `\`${cmd}\` ${r.timedOut ? "timed out" : `exited ${r.code}`}:\n${capTail(r.output, 6000)}`;
+  }
+
+  // ---- steps ----
+
+  private all(): Story[] {
+    return [...this.stories.values()];
+  }
+
+  private cancelledByUser(res: RoleRunResult): boolean {
+    return res.result.outcome === "cancelled" && this.stopping;
+  }
+
+  private async implement(s: Story, agent: Agent): Promise<void> {
+    const fix = s.status === "changes_requested";
+    this.to(s, "in_progress", fix ? `fix by ${agent.name}` : `${agent.name}`);
+    s.assignee = agent.name;
+    const { wt, setupError } = await this.ensureWorktree(s);
+    if (setupError) return this.fail(s, undefined, "setup", setupError);
+
+    const pending = s.notes.filter((n) => !n.delivered);
+    const resume =
+      s.session && s.session.harness === agent.harness && s.session.cwd === wt.path && pending.length > 0
+        ? s.session.id
+        : undefined;
+    const prompt = resume ? this.broker.followUp(s, pending) : this.broker.implement(s, this.all());
+    const res = await runRole(this.rt, {
+      kind: "implement",
+      agent,
+      cwd: wt.path,
+      prompt,
+      story: s.id,
+      resumeSessionId: resume,
+      allowedCommands: allowedCommands(this.project),
+      budgetUsd: this.runBudget(s),
+      tags: [s.id, ...s.areas],
+      onStart: (r) => {
+        s.active = { run: r.id, kind: "implement", agent: agent.name };
+        this.save(s);
+      },
+    });
+    s.active = undefined;
+    this.account(s, res);
+    if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {
+      await this.resetWorktree(s);
+      return this.to(
+        s,
+        fix ? "changes_requested" : "ready",
+        res.result.outcome === "cancelled" ? "interrupted" : "rate limited",
+      );
+    }
+    for (const n of s.notes) n.delivered = true;
+    if (res.result.sessionId) s.session = { harness: agent.harness, id: res.result.sessionId, cwd: wt.path };
+
+    if (!succeeded(res) || res.result.agentResult!.status === "failed")
+      return this.fail(s, res, "implement", failureText(res));
+    const ar = res.result.agentResult!;
+    if (ar.status === "blocked" || ar.status === "needs_input") {
+      s.questions = ar.questions.length ? ar.questions : [ar.summary];
+      s.awaiting_human = false;
+      await commitAll(wt.path, `${s.id}: work in progress`);
+      return this.to(s, "blocked", `${agent.name} asked ${s.questions.length} question(s)`);
+    }
+
+    await commitAll(wt.path, `${s.id}: ${s.title}`);
+    const ahead = await git(wt.path, ["rev-list", "--count", `${this.integration}..HEAD`]);
+    if (Number(ahead.trim()) === 0)
+      return this.fail(s, res, "implement", "the engineer reported done but committed no changes");
+    const testError = await this.runTests(wt.path);
+    if (testError) {
+      this.note(s, "test_failure", testError);
+      return this.fail(s, res, "implement", "tests fail");
+    }
+    s.summary = ar.summary;
+    s.files_changed = (await git(wt.path, ["diff", "--name-only", `${this.integration}...HEAD`]))
+      .split("\n")
+      .filter(Boolean);
+    this.to(s, "in_review", ar.summary.slice(0, 200));
+    this.evaluateReviews(s);
+  }
+
+  /** A failed attempt: retry while attempts remain, else escalate. */
+  private fail(s: Story, res: RoleRunResult | undefined, kind: string, reason: string): void {
+    s.active = undefined;
+    s.attempts.push({
+      at: now(),
+      run: res?.record.id ?? "none",
+      kind,
+      outcome: res?.result.outcome ?? "failed",
+      reason: reason.slice(0, 500),
+    });
+    const summary = res?.result.agentResult?.summary;
+    this.note(
+      s,
+      "prior_attempt",
+      `Attempt ${s.attempts.length} failed: ${reason}${summary ? `\nThe engineer's summary: ${summary}` : ""}`,
+    );
+    const failures = s.attempts.filter((a) => a.kind === kind && a.outcome !== "interrupted").length;
+    if (s.status === "in_progress") this.to(s, "failed", reason.split("\n")[0]!.slice(0, 200));
+    if (failures > this.project.workflow.max_retries) {
+      this.to(s, "escalated", `${failures} failed ${kind} attempt(s)`);
+      this.ledger.appendEvent("story.needs_human", {
+        story: s.id,
+        data: { reason: "escalated", detail: reason.slice(0, 500) },
+      });
+    } else if (s.status === "failed") this.to(s, "ready", "retry");
+    else this.save(s);
+  }
+
+  private async review(s: Story, agent: Agent, role: string): Promise<void> {
+    const wt = this.worktreeOf(s);
+    if (!wt) return this.crashed(s, new Error("story in review has no worktree"));
+    const diff = await git(wt.path, ["diff", `${this.integration}...HEAD`]);
+    const stat = await git(wt.path, ["diff", "--stat", `${this.integration}...HEAD`]);
+    const res = await runRole(this.rt, {
+      kind: "review",
+      agent,
+      cwd: wt.path,
+      prompt: this.broker.review(s, role, diff, stat),
+      story: s.id,
+      allowedCommands: allowedCommands(this.project),
+      budgetUsd: this.runBudget(s),
+      tags: [s.id, ...s.areas],
+    });
+    this.account(s, res);
+    if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {
+      await this.resetWorktree(s);
+      return;
+    }
+    const committed = await commitAll(wt.path, `${s.id}: tests from ${agent.name}`);
+    const ar = res.result.agentResult;
+    let verdict: "pass" | "fail" | "error" =
+      !succeeded(res) || ar!.status === "failed"
+        ? "error"
+        : (ar!.verdict ?? (ar!.status === "done" ? "pass" : "fail"));
+    const findings = [...(ar?.findings ?? [])];
+    if (verdict === "error") findings.push(failureText(res));
+    if (verdict === "pass") {
+      const testError = await this.runTests(wt.path);
+      if (testError) {
+        verdict = "fail";
+        findings.push(`Tests fail after the ${role.replaceAll("_", " ")}'s review:\n${testError}`);
+      }
+    }
+    s.reviews.push({
+      at: now(),
+      cycle: s.review_cycles,
+      role,
+      agent: agent.name,
+      run: res.record.id,
+      verdict,
+      summary: ar?.summary ?? "",
+      findings,
+      commit: committed ? (await git(wt.path, ["rev-parse", "HEAD"])).trim() : undefined,
+    });
+    this.ledger.appendEvent("review.recorded", {
+      story: s.id,
+      run: res.record.id,
+      data: { role, verdict, findings: findings.length },
+    });
+    this.log(`${s.id}: ${role} ${verdict}${findings.length ? ` (${findings.length} finding(s))` : ""}`);
+    this.evaluateReviews(s);
+  }
+
+  /** Decides the story once every needed review of the current cycle is in. */
+  private evaluateReviews(s: Story): void {
+    for (const role of s.needs) {
+      if (this.reviewErrors(s, role) >= 2) {
+        this.to(s, "escalated", `the ${role} review failed twice`);
+        this.ledger.appendEvent("story.needs_human", { story: s.id, data: { reason: "review_error", role } });
+        return;
+      }
+    }
+    if (this.pendingReviews(s).length) return this.save(s);
+    const cur = s.reviews.filter((r) => r.cycle === s.review_cycles && r.verdict !== "error");
+    const failed = cur.filter((r) => r.verdict === "fail");
+    if (!failed.length)
+      return this.to(s, "verified", s.needs.length ? `${s.needs.join(", ")} passed` : "no reviews needed");
+    this.note(
+      s,
+      "findings",
+      failed
+        .map(
+          (r) =>
+            `From the ${r.role.replaceAll("_", " ")} (${r.agent}): ${r.summary}\n${r.findings.map((f) => `- ${f}`).join("\n")}`,
+        )
+        .join("\n\n"),
+    );
+    s.review_cycles += 1;
+    if (s.review_cycles > this.project.workflow.max_review_cycles) {
+      this.to(s, "escalated", `still failing review after ${s.review_cycles} cycle(s)`);
+      this.ledger.appendEvent("story.needs_human", { story: s.id, data: { reason: "review_cycles" } });
+    } else this.to(s, "changes_requested", `${failed.map((r) => r.role).join(", ")} failed`);
+  }
+
+  private async triage(s: Story, agent: Agent): Promise<void> {
+    const res = await runRole(this.rt, {
+      kind: "triage",
+      agent,
+      cwd: this.ledger.repo,
+      prompt: this.broker.triage(s),
+      story: s.id,
+      budgetUsd: this.runBudget(s),
+    });
+    this.account(s, res);
+    if (this.cancelledByUser(res) || this.rateLimited(res, agent)) return;
+    const ar = res.result.agentResult;
+    if (succeeded(res) && ar!.status === "done" && ar!.answer?.trim()) {
+      this.note(s, "answer", `Q: ${s.questions.join("\nQ: ")}\nA (Scrum Master): ${ar!.answer}`);
+      s.questions = [];
+      return this.to(s, "ready", "answered by the Scrum Master");
+    }
+    s.awaiting_human = true;
+    if (ar?.questions.length) s.questions = ar.questions;
+    this.save(s);
+    this.ledger.appendEvent("story.needs_human", {
+      story: s.id,
+      data: { reason: "question", questions: s.questions },
+    });
+    this.log(`${s.id}: needs your answer: ${s.questions.join(" / ")}`);
+  }
+
+  private async merge(s: Story): Promise<void> {
+    this.to(s, "merging");
+    const wt = this.worktreeOf(s);
+    if (!wt) throw new Error("verified story has no worktree");
+    const out = await this.gitLock.run(() =>
+      mergeStory(this.ledger.repo, wt, {
+        integration: this.integration,
+        testCommand: this.project.commands.test || undefined,
+        testTimeoutSec: this.project.workflow.test_timeout_minutes * 60,
+      }),
+    );
+    if (out.status === "merged") {
+      s.merged_sha = out.sha;
+      this.to(s, "merged", out.sha.slice(0, 10));
+      this.ledger.appendEvent("merge.merged", { story: s.id, data: { sha: out.sha } });
+      await this.gitLock.run(() =>
+        removeWorktree(this.ledger.repo, wt, { deleteBranch: this.project.git.delete_merged_branches }),
+      );
+      s.worktree = undefined;
+      return this.to(s, "done");
+    }
+    if (out.status === "conflict") {
+      this.note(s, "conflict", `Merging into ${this.integration} conflicted in: ${out.files.join(", ")}`);
+      this.ledger.appendEvent("merge.conflict", { story: s.id, data: { files: out.files } });
+      return this.to(s, "conflict", out.files.join(", "));
+    }
+    this.note(
+      s,
+      "test_failure",
+      `After rebasing onto ${this.integration} (which has newer merged work), the tests fail:\n${capTail(out.output, 6000)}`,
+    );
+    this.ledger.appendEvent("merge.tests_failed", { story: s.id });
+    this.to(s, "changes_requested", "tests fail on the integration branch");
+  }
+
+  private async resolveConflict(s: Story, agent: Agent): Promise<void> {
+    const stale = this.worktreeOf(s);
+    if (!stale) throw new Error("conflicted story has no worktree");
+    const task = await this.gitLock.run(() =>
+      prepareConflictResolution(this.ledger.repo, s, stale, this.integration),
+    );
+    s.worktree = relative(this.ledger.repo, task.worktree.path);
+    this.save(s);
+    const setupError = await this.setup(task.worktree.path);
+    if (setupError) return this.failConflict(s, undefined, setupError);
+    const res = await runRole(this.rt, {
+      kind: "conflict",
+      agent,
+      cwd: task.worktree.path,
+      prompt: this.broker.conflict(s, task.prompt),
+      story: s.id,
+      allowedCommands: allowedCommands(this.project),
+      budgetUsd: this.runBudget(s),
+      onStart: (r) => {
+        s.active = { run: r.id, kind: "conflict", agent: agent.name };
+        this.save(s);
+      },
+    });
+    s.active = undefined;
+    this.account(s, res);
+    if (this.cancelledByUser(res) || this.rateLimited(res, agent)) return this.save(s);
+    if (!succeeded(res) || res.result.agentResult!.status !== "done")
+      return this.failConflict(s, res, failureText(res));
+    rmSync(join(task.worktree.path, ".mozart-result.json"), { force: true });
+    const remaining = await finishConflictResolution(task.worktree);
+    if (remaining.length)
+      return this.failConflict(s, res, `conflict markers remain in ${remaining.join(", ")}`);
+    s.notes.filter((n) => n.kind === "conflict").forEach((n) => (n.delivered = true));
+    this.to(s, "verified", `conflict resolved by ${agent.name}`);
+  }
+
+  private failConflict(s: Story, res: RoleRunResult | undefined, reason: string): void {
+    s.attempts.push({
+      at: now(),
+      run: res?.record.id ?? "none",
+      kind: "conflict",
+      outcome: res?.result.outcome ?? "failed",
+      reason,
+    });
+    const n = s.attempts.filter((a) => a.kind === "conflict").length;
+    if (n > this.project.workflow.max_retries) {
+      this.to(s, "escalated", `could not resolve the merge conflict (${n} attempts)`);
+      this.ledger.appendEvent("story.needs_human", { story: s.id, data: { reason: "conflict" } });
+    } else this.save(s);
+  }
+
+  // ---- summary ----
+
+  private summary(status: EngineStatus, message: string): EngineSummary {
+    return { status, message, needsYou: needsYou(this.all().length ? this.all() : safeStories(this.rt)) };
+  }
+}
+
+function safeStories(rt: Runtime): Story[] {
+  try {
+    return rt.ledger.stories();
+  } catch {
+    return [];
+  }
+}
+
+/** What only the human can unblock. */
+export function needsYou(stories: Story[]): string[] {
+  const out: string[] = [];
+  const byId = new Map(stories.map((s) => [s.id, s]));
+  for (const s of stories) {
+    if (s.status === "blocked" && s.awaiting_human)
+      out.push(`${s.id} asks: ${s.questions.join(" / ")}  →  mozart answer ${s.id} "..."`);
+    if (s.status === "escalated") {
+      const why = [...s.history].reverse().find((h) => h.to === "escalated")?.reason ?? "escalated";
+      out.push(`${s.id} is escalated (${why})  →  mozart retry ${s.id} | mozart cancel ${s.id}`);
+    }
+    if (s.status === "ready") {
+      const stuck = s.depends_on.filter((d) =>
+        ["cancelled", "escalated"].includes(byId.get(d)?.status ?? ""),
+      );
+      if (stuck.length) out.push(`${s.id} waits on ${stuck.join(", ")} (escalated or cancelled)`);
+    }
+  }
+  return out;
+}

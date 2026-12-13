@@ -37,6 +37,8 @@ export interface RoleRun {
   budgetUsd?: number;
   /** Tags for learnings recorded by this run (e.g. the story's areas). */
   tags?: string[];
+  /** Called once the run is recorded, before the harness starts (to mark the story's active run). */
+  onStart?: (record: RunRecord) => void;
 }
 
 export interface RoleRunResult extends AgentRunOutcome {
@@ -79,6 +81,7 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
     },
   });
 
+  spec.onStart?.(record);
   const out = await runAgent(
     rt.adapterFor(spec.agent.harness),
     {

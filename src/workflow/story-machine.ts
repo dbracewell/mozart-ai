@@ -11,14 +11,14 @@ import type { Story, StoryStatus } from "../ledger/schemas.ts";
  */
 export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   draft: ["ready", "cancelled"],
-  ready: ["in_progress", "cancelled"],
-  in_progress: ["in_review", "failed", "blocked", "ready", "changes_requested", "cancelled"],
+  ready: ["in_progress", "escalated", "cancelled"],
+  in_progress: ["in_review", "failed", "blocked", "ready", "changes_requested", "escalated", "cancelled"],
   blocked: ["ready", "escalated", "cancelled"],
   failed: ["ready", "changes_requested", "escalated", "cancelled"],
   escalated: ["ready", "cancelled"],
   in_review: ["verified", "changes_requested", "escalated", "cancelled"],
   changes_requested: ["in_progress", "escalated", "cancelled"],
-  verified: ["merging", "cancelled"],
+  verified: ["merging", "escalated", "cancelled"],
   merging: ["merged", "conflict", "changes_requested", "verified", "escalated"],
   conflict: ["verified", "escalated", "cancelled"],
   merged: ["done"],

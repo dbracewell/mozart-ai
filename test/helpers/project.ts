@@ -51,3 +51,34 @@ export function approvedFeatures(p: FakeProject): void {
   p.ledger.writeText(LAYOUT.features, "# Features\n## F-1 Add todos (must)\n- adds a todo\n");
   approve(p.ledger, p.project, "features");
 }
+
+export interface StorySpec {
+  id: string;
+  depends_on?: string[];
+  needs?: string[];
+  areas?: string[];
+  accepted_risks?: string[];
+}
+
+/**
+ * A project with approved features, a design, the given stories validated into an approved sprint:
+ * ready for `new Engine(p.rt, p.team).run()`.
+ */
+export async function sprintProject(
+  scenario: FakeScenario,
+  stories: StorySpec[],
+  opts: FakeProjectOptions = {},
+): Promise<FakeProject> {
+  const p = await fakeProject(scenario, opts);
+  approvedFeatures(p);
+  p.ledger.writeText(LAYOUT.architecture, "# Architecture\nOne file per story under src/.\n");
+  p.ledger.writeText(`${LAYOUT.epics}/E-1.yaml`, "id: E-1\ntitle: Core\nrisk: low\n");
+  p.ledger.appendEvent("design.drafted");
+  const { story } = await import("./tmp.ts");
+  for (const s of stories) p.ledger.writeStory(story(s.id, { epic: "E-1", ...s }));
+  const { recheckBacklog } = await import("../../src/workflow/planning.ts");
+  const res = recheckBacklog(p.rt, p.team);
+  if (res.status !== "planned") throw new Error(`test backlog invalid: ${res.message}`);
+  approve(p.ledger, p.project, "sprint");
+  return p;
+}
