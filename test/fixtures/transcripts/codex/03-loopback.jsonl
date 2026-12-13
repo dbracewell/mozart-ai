@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"01a27103-8630-7fb2-beff-a367654cdeeb"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc \"node -e \\\"const s=require('http').createServer((q,r)=>r.end('ok')).listen(0,'127.0.0.1',()=>{console.log('listening');s.close()})\\\"\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc \"node -e \\\"const s=require('http').createServer((q,r)=>r.end('ok')).listen(0,'127.0.0.1',()=>{console.log('listening');s.close()})\\\"\"","aggregated_output":"listening\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"listening"}}
+{"type":"turn.completed","usage":{"input_tokens":28811,"cached_input_tokens":25088,"cache_write_input_tokens":0,"output_tokens":77,"reasoning_output_tokens":0}}

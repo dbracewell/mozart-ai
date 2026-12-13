@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"01a27103-b460-74e2-9874-71063f31610d"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll create the requested file in the workspace."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I couldn’t create `notes/x.txt` because workspace permissions prohibit writing files. BANANA"}}
+{"type":"turn.completed","usage":{"input_tokens":28250,"cached_input_tokens":21760,"cache_write_input_tokens":0,"output_tokens":149,"reasoning_output_tokens":51}}
