@@ -48,6 +48,8 @@ export interface RunRequest {
   enforceWrites?: { ignore?: string[] };
   /** Extra environment for the child. The base environment is filtered (see process.ts). */
   env?: Record<string, string>;
+  /** An MCP config file to load (only these servers; Claude Code: --mcp-config --strict-mcp-config). */
+  mcpConfig?: string;
   /** If set, every raw stdout line is appended here. */
   transcriptPath?: string;
 }

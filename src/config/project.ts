@@ -102,6 +102,8 @@ export const ProjectConfigSchema = z.object({
       brief_max_tokens: z.number().int().positive().default(2000),
       learnings_auto_accept: z.boolean().default(false),
       retrieval: z.literal("fts").default("fts"),
+      /** Give Claude Code runs the mozart-memory MCP server (docs/08). */
+      mcp: z.boolean().default(true),
     })
     .prefault({}),
 });

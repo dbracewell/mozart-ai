@@ -252,3 +252,146 @@ describe("search over the project's memory", () => {
     }
   });
 });
+
+describe("mozart-memory MCP server", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON-RPC replies, checked field by field
+  async function session(repo: string, runId: string, messages: object[]): Promise<Record<number, any>> {
+    const { spawn } = await import("node:child_process");
+    const bin = new URL("../../bin/mozart-memory-mcp.ts", import.meta.url).pathname;
+    const child = spawn(process.execPath, ["--no-warnings", bin, "--repo", repo], {
+      env: { ...process.env, MOZART_RUN_ID: runId },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stdin.end(messages.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m })).join("\n") + "\n");
+    await new Promise((r) => child.on("close", r));
+    return Object.fromEntries(
+      out
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l))
+        .map((m) => [m.id, m]),
+    );
+  }
+
+  it("speaks MCP over stdio: tools, search, stories, decisions, and proposals into the run", async () => {
+    const l = new Ledger(tempRepo());
+    l.ensureLayout();
+    l.writeStory(
+      story("S-001", {
+        status: "done",
+        title: "Store todos atomically",
+        summary: "Atomic writes via rename",
+      }),
+    );
+    l.addLearnings(["Writes go through a temp file and rename"], "R-0", ["S-001"]);
+    l.setLearningStatus(["L-1"], "accepted");
+    l.writeText("product/decisions/ADR-0002-storage.md", "# ADR-0002: Storage\nOne JSON file.\n");
+    const runId = "R-000007";
+    mkdirSync(l.runDir(runId), { recursive: true });
+    const call = (id: number, name: string, args: object) => ({
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    const r = await session(l.repo, runId, [
+      {
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+      },
+      { method: "notifications/initialized" },
+      { id: 2, method: "tools/list" },
+      call(3, "search_memory", { query: "temp file rename", limit: 3 }),
+      call(4, "get_story", { id: "S-001" }),
+      call(5, "get_decision", { ref: "ADR-0002" }),
+      call(6, "propose_learning", {
+        text: "Tests inject fs failures through the fs option",
+        tags: ["testing"],
+      }),
+      call(7, "get_story", { id: "S-999" }),
+      { id: 8, method: "no/such" },
+    ]);
+    expect(r[1].result).toMatchObject({
+      protocolVersion: "2025-11-25",
+      serverInfo: { name: "mozart-memory" },
+    });
+    expect(r[2].result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "search_memory",
+      "get_story",
+      "get_decision",
+      "list_learnings",
+      "propose_learning",
+    ]);
+    const text = (id: number) => r[id].result.content[0].text as string;
+    expect(text(3)).toContain("[learning] L-1\nWrites go through a temp file and rename");
+    expect(text(4)).toMatch(/^S-001: Store todos atomically \[done\]/);
+    expect(text(4)).toContain("Engineer's summary: Atomic writes via rename");
+    expect(text(5)).toBe("# ADR-0002: Storage\nOne JSON file.\n");
+    expect(text(6)).toMatch(/^Recorded\./);
+    expect(r[7].result).toMatchObject({ isError: true, content: [{ text: "no story S-999" }] });
+    expect(r[8].error.code).toBe(-32601);
+    const proposed = readFileSync(join(l.runDir(runId), "proposed-learnings.jsonl"), "utf8");
+    expect(JSON.parse(proposed)).toEqual({
+      text: "Tests inject fs failures through the fs option",
+      tags: ["testing"],
+    });
+    const log = readFileSync(join(l.runDir(runId), "mcp.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((x) => JSON.parse(x));
+    expect(log.map((e) => [e.tool, e.ok])).toEqual([
+      ["search_memory", true],
+      ["get_story", true],
+      ["get_decision", true],
+      ["propose_learning", true],
+      ["get_story", false],
+    ]);
+  });
+
+  it("is passed to Claude Code alone, with its tools allowed", async () => {
+    const { claudeArgs } = await import("../../src/harness/claude-code.ts");
+    const { PROFILES } = await import("../../src/harness/profiles.ts");
+    for (const permissions of [PROFILES.engineer, PROFILES.planner]) {
+      const a = claudeArgs({ cwd: "/w", prompt: "p", permissions, timeoutSec: 60, mcpConfig: "/r/mcp.json" });
+      expect(a.join(" ")).toContain("--mcp-config /r/mcp.json --strict-mcp-config");
+      const tools = a.slice(a.indexOf("--allowedTools") + 1, a.indexOf("--mcp-config"));
+      expect(tools).toContain("mcp__mozart-memory");
+    }
+    expect(
+      claudeArgs({ cwd: "/w", prompt: "p", permissions: PROFILES.engineer, timeoutSec: 60 }),
+    ).not.toContain("--mcp-config");
+  });
+
+  it("moves learnings proposed during a run into the pending queue with the run's tags", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          eng("S-001", {
+            steps: [
+              { write: "src/S-001.js", content: "x\n" },
+              {
+                write: "../../.mozart/runs/R-000001/proposed-learnings.jsonl",
+                content: '{"text":"Proposed via MCP","tags":["mcp"]}\n',
+              },
+              { commit: "S-001: implement" },
+            ],
+          }),
+        ],
+      },
+      [{ id: "S-001", areas: ["src/"] }],
+    );
+    expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
+    const run = p.ledger.runs().find((r) => r.kind === "implement")!;
+    expect(run.id).toBe("R-000001");
+    expect(p.ledger.learnings()).toMatchObject([
+      {
+        text: "Proposed via MCP",
+        status: "pending",
+        source: "R-000001",
+        tags: ["S-001", "E-1", "src/", "mcp"],
+      },
+    ]);
+  });
+});

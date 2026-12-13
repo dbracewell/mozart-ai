@@ -5,6 +5,7 @@
 //   {type:"user",message:{content:[{type:"tool_result",tool_use_id,is_error}]}}
 //   {type:"rate_limit_event",...}
 //   {type:"result",subtype:"success"|"error_*",is_error,result,session_id,total_cost_usd,usage,errors?}
+import { MCP_SERVER_NAME } from "../memory/mcp.ts";
 import { isAbsolute, posix, relative } from "node:path";
 import { estimateCost, type TokenCounts } from "./pricing.ts";
 import { execProbe, firstVersion, versionNote, type TestedRange } from "./probe.ts";
@@ -168,7 +169,12 @@ export const SAFE_COMMANDS = [
  * `commands`, Bash is limited to those command prefixes plus git and safe read-only tools; without,
  * Bash is unrestricted (Phase 0 behaviour).
  */
-export function claudePermissionArgs(p: PermissionProfile, commands?: string[], cwd?: string): string[] {
+export function claudePermissionArgs(
+  p: PermissionProfile,
+  commands?: string[],
+  cwd?: string,
+  extraTools: string[] = [],
+): string[] {
   if (p.name === "planner") {
     // Edit rules cover every file tool (Write rules are ignored). A relative rule is resolved against
     // the session's current directory, which moves when the agent runs `cd` in Bash, so anchor each
@@ -177,7 +183,16 @@ export function claudePermissionArgs(p: PermissionProfile, commands?: string[], 
       (g) => `Edit(${cwd ? `/${posix.join(cwd.replaceAll("\\", "/"), g)}` : g})`,
     );
     // In print mode, tools not allowed here are denied rather than prompted.
-    return ["--permission-mode", "default", "--allowedTools", "Read", "Grep", "Glob", ...writes];
+    return [
+      "--permission-mode",
+      "default",
+      "--allowedTools",
+      "Read",
+      "Grep",
+      "Glob",
+      ...writes,
+      ...extraTools,
+    ];
   }
   // An auditor may run commands but edits nothing.
   const tools = p.writePaths.length
@@ -190,7 +205,13 @@ export function claudePermissionArgs(p: PermissionProfile, commands?: string[], 
     } else tools.push("Bash");
   }
   // acceptEdits auto-approves edits; Bash outside the allow-list is denied in print mode.
-  return ["--permission-mode", p.writePaths.length ? "acceptEdits" : "default", "--allowedTools", ...tools];
+  return [
+    "--permission-mode",
+    p.writePaths.length ? "acceptEdits" : "default",
+    "--allowedTools",
+    ...tools,
+    ...extraTools,
+  ];
 }
 
 export function claudeArgs(req: RunRequest): string[] {
@@ -199,8 +220,15 @@ export function claudeArgs(req: RunRequest): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
-    ...claudePermissionArgs(req.permissions, req.allowedCommands, req.cwd),
+    ...claudePermissionArgs(
+      req.permissions,
+      req.allowedCommands,
+      req.cwd,
+      req.mcpConfig ? [`mcp__${MCP_SERVER_NAME}`] : [],
+    ),
   ];
+  // Only Mozart's server: the user's own MCP servers stay out of agent runs.
+  if (req.mcpConfig) args.push("--mcp-config", req.mcpConfig, "--strict-mcp-config");
   if (req.model) args.push("--model", req.model);
   if (req.systemPrompt) args.push("--append-system-prompt", req.systemPrompt);
   if (req.resumeSessionId) args.push("--resume", req.resumeSessionId);

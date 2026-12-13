@@ -1,7 +1,9 @@
 // Runs one agent for the workflow and records it in the ledger: runs/R-xxxxxx/{run.json, prompt.md,
 // transcript.jsonl}, run.started / run.finished events, and learnings from the result block.
+import { fileURLToPath } from "node:url";
+import { MCP_SERVER_NAME, PROPOSED_LEARNINGS } from "../memory/mcp.ts";
 import { learningTags } from "../memory/learnings.ts";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ActivityLog } from "./activity.ts";
 import { join, relative } from "node:path";
 import type { Agent } from "../config/team.ts";
@@ -91,12 +93,16 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   const tmp = join(dir, "tmp");
   mkdirSync(tmp, { recursive: true });
   const activity = new ActivityLog(join(dir, "activity.jsonl"));
+  const mcpConfig = memoryServerConfig(rt, spec, dir, id);
   const out = await runAgent(
     rt.adapterFor(spec.agent.harness),
     {
       cwd: spec.cwd,
       prompt: spec.prompt,
-      systemPrompt: systemPromptFrom(spec.agent.prompt),
+      systemPrompt: mcpConfig
+        ? `${systemPromptFrom(spec.agent.prompt)}\n\n${MCP_ADVICE}`
+        : systemPromptFrom(spec.agent.prompt),
+      mcpConfig,
       model: spec.agent.model,
       permissions: spec.agent.profile,
       resumeSessionId: spec.resumeSessionId,
@@ -151,10 +157,14 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
       output_tokens: out.usage.outputTokens,
     },
   });
-  if (ar?.learnings.length) {
+  const proposed = readProposed(dir);
+  if (ar?.learnings.length || proposed.length) {
     const story = spec.story ? ledger.readStory(spec.story) : undefined;
     const tags = spec.tags ?? learningTags({ story, kind: spec.kind, role: spec.agent.role });
-    const added = ledger.addLearnings(ar.learnings, id, tags);
+    const added = [
+      ...ledger.addLearnings(ar?.learnings ?? [], id, tags),
+      ...proposed.flatMap((p) => ledger.addLearnings([p.text], id, [...new Set([...tags, ...p.tags])])),
+    ];
     if (rt.project.memory.learnings_auto_accept && added.length)
       ledger.setLearningStatus(
         added.map((l) => l.id),
@@ -164,6 +174,48 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
       ledger.appendEvent("learning.recorded", { run: id, data: { ids: added.map((l) => l.id) } });
   }
   return { ...out, record };
+}
+
+const MCP_ADVICE = `## Project memory tools
+
+You have the ${MCP_SERVER_NAME} tools: search_memory (learnings, review findings, earlier stories, decisions, design, files), get_story, get_decision and list_learnings. Search before working in an area you have not seen, or when a test or a reviewer surprises you. propose_learning records a fact the next engineer should know; it is reviewed at the end of the sprint.`;
+
+/** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
+function memoryServerConfig(rt: Runtime, spec: RoleRun, dir: string, runId: string): string | undefined {
+  if (!rt.project.memory.mcp || rt.adapterFor(spec.agent.harness).id !== "claude-code") return undefined;
+  const path = join(dir, "mcp.json");
+  const server = {
+    command: process.execPath,
+    args: ["--no-warnings", MEMORY_SERVER_BIN, "--repo", rt.ledger.repo],
+    env: { MOZART_RUN_ID: runId },
+  };
+  writeFileSync(path, `${JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: server } }, null, 2)}\n`);
+  return path;
+}
+
+const MEMORY_SERVER_BIN = fileURLToPath(new URL("../../bin/mozart-memory-mcp.ts", import.meta.url));
+
+/** Learnings the agent proposed through the memory server during the run. */
+function readProposed(dir: string): { text: string; tags: string[] }[] {
+  const p = join(dir, PROPOSED_LEARNINGS);
+  if (!existsSync(p)) return [];
+  return readFileSync(p, "utf8")
+    .split("\n")
+    .flatMap((l) => {
+      try {
+        const v = JSON.parse(l) as { text?: unknown; tags?: unknown };
+        return typeof v.text === "string" && v.text.trim()
+          ? [
+              {
+                text: v.text,
+                tags: Array.isArray(v.tags) ? v.tags.filter((t): t is string => typeof t === "string") : [],
+              },
+            ]
+          : [];
+      } catch {
+        return [];
+      }
+    });
 }
 
 /** A run that completed with a valid result block. */
