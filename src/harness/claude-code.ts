@@ -140,7 +140,19 @@ export class ClaudeStreamParser implements StreamParser {
 export const GIT_COMMANDS = ["git status", "git diff", "git log", "git show", "git add", "git commit"];
 
 /** Shell builtins and read-only tools that are safe in any worktree. */
-export const SAFE_COMMANDS = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "find", "mkdir", "test"];
+export const SAFE_COMMANDS = [
+  "ls",
+  "pwd",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "grep",
+  "find",
+  "mkdir",
+  "test",
+  "chmod",
+];
 
 /**
  * Permission profile → Claude Code flags. Write paths are also enforced after the run. With

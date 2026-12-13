@@ -121,8 +121,10 @@ export function computeMetrics(ledger: Ledger): Metrics {
   );
   const events = ledger.events();
   const leads = done.map(leadTime).filter((x): x is number => x !== undefined);
+  // From the status history, which is append-only (`mozart retry` clears attempts and review cycles).
+  const entered = (st: Story, to: StoryStatus) => st.history.filter((h) => h.to === to).length;
   const firstPass = done.filter(
-    (s) => s.review_cycles === 0 && !s.attempts.some((a) => a.outcome !== "interrupted"),
+    (st) => !entered(st, "failed") && !entered(st, "changes_requested") && !entered(st, "escalated"),
   );
 
   return {
@@ -142,12 +144,9 @@ export function computeMetrics(ledger: Ledger): Metrics {
     pointsTotal: inSprint.reduce((n, s) => n + s.estimate, 0),
     medianLeadTimeMs: median(leads),
     firstPassRate: done.length ? firstPass.length / done.length : undefined,
-    failedAttempts: inSprint.reduce(
-      (n, s) => n + s.attempts.filter((a) => a.outcome !== "interrupted").length,
-      0,
-    ),
-    escalations: inSprint.reduce((n, s) => n + s.history.filter((h) => h.to === "escalated").length, 0),
-    reviewCycles: inSprint.reduce((n, s) => n + s.review_cycles, 0),
+    failedAttempts: inSprint.reduce((n, st) => n + entered(st, "failed"), 0),
+    escalations: inSprint.reduce((n, st) => n + entered(st, "escalated"), 0),
+    reviewCycles: inSprint.reduce((n, st) => n + entered(st, "changes_requested"), 0),
     conflicts: events.filter((e) => e.type === "merge.conflict").length,
     byRole,
     byHarness,

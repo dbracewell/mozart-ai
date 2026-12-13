@@ -62,13 +62,25 @@ export async function initProject(repo: string, opts: { testCommand?: string } =
   if (!(await gitTry(repo, ["rev-parse", "--git-dir"])).ok)
     throw new Error(`${repo} is not a git repository (run \`git init\` first)`);
 
-  if (ensureGitignore(repo)) notes.push("added Mozart entries to .gitignore");
-
+  const ignoreChanged = ensureGitignore(repo);
   const hasCommit = (await gitTry(repo, ["rev-parse", "--verify", "--quiet", "HEAD"])).ok;
   if (!hasCommit) {
     await git(repo, ["add", ".gitignore"]);
     await git(repo, ["commit", "-q", "--no-verify", "-m", "Initial commit (mozart init)"]);
     notes.push("the repository had no commits: committed .gitignore as the initial commit");
+  } else if (ignoreChanged) {
+    // Committed so the integration branch, and every story worktree cut from it, ignores them too.
+    await git(repo, ["add", ".gitignore"]);
+    await git(repo, [
+      "commit",
+      "-q",
+      "--no-verify",
+      "-m",
+      "Ignore Mozart's local files (mozart init)",
+      "--",
+      ".gitignore",
+    ]);
+    notes.push("added Mozart entries to .gitignore and committed it");
   }
   const head = (await gitTry(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"])).stdout.trim() || "main";
 

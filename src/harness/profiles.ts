@@ -25,13 +25,24 @@ export const PROFILES: Record<ProfileName, PermissionProfile> = {
   },
 };
 
+// path.matchesGlob never lets `*` or `**` match a segment that starts with a dot, so `**` would
+// not cover `.gitignore`. Mark leading dots in both the path and the glob so they match like any
+// other character, while an explicit `.mozart/**` still matches only `.mozart/`.
+const DOT = "\u2063";
+const undot = (s: string) => s.replace(/(^|\/)\./g, `$1${DOT}`);
+
+/** Glob match where wildcards also match dot-files and dot-directories. */
+export function globMatch(path: string, glob: string): boolean {
+  return matchesGlob(undot(path), undot(glob));
+}
+
 /** Files Mozart itself may leave in a worktree regardless of profile. */
 const ALWAYS_ALLOWED = [".mozart-result.json"];
 
 export function isAllowedWrite(profile: PermissionProfile, path: string): boolean {
   if (ALWAYS_ALLOWED.includes(path)) return true;
-  if (profile.denyPaths?.some((g) => matchesGlob(path, g))) return false;
-  return profile.writePaths.some((g) => matchesGlob(path, g));
+  if (profile.denyPaths?.some((g) => globMatch(path, g))) return false;
+  return profile.writePaths.some((g) => globMatch(path, g));
 }
 
 /**
@@ -47,8 +58,25 @@ export async function writeViolations(
   return paths.filter((p) => !isAllowedWrite(profile, p));
 }
 
-/** Restores `paths` to their content at `base` (deleting those that did not exist there). */
+/**
+ * Restores `paths` to their content at `base` (deleting those that did not exist there). If the
+ * run committed them, the restore is committed too, so the worktree is clean afterwards.
+ */
 export async function revertPaths(cwd: string, base: string, paths: string[]): Promise<void> {
+  await restorePaths(cwd, base, paths);
+  const head = await gitTry(cwd, ["rev-parse", "HEAD"]);
+  const staged = await gitTry(cwd, ["diff", "--cached", "--quiet"]);
+  if (head.ok && head.stdout.trim() !== base && !staged.ok)
+    await git(cwd, [
+      "commit",
+      "-q",
+      "--no-verify",
+      "-m",
+      `Mozart: revert writes outside the allowed paths (${paths.join(", ")})`,
+    ]);
+}
+
+async function restorePaths(cwd: string, base: string, paths: string[]): Promise<void> {
   for (const p of paths) {
     const existed = await gitTry(cwd, ["cat-file", "-e", `${base}:${p}`]);
     if (existed.ok) await git(cwd, ["checkout", base, "--", p]);
@@ -81,6 +109,6 @@ export async function newViolations(
 ): Promise<string[]> {
   const now = await changedPaths(cwd, snap.base);
   return now.filter(
-    (p) => !snap.before.has(p) && !isAllowedWrite(profile, p) && !ignore.some((g) => matchesGlob(p, g)),
+    (p) => !snap.before.has(p) && !isAllowedWrite(profile, p) && !ignore.some((g) => globMatch(p, g)),
   );
 }

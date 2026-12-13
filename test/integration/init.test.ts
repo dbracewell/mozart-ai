@@ -21,6 +21,11 @@ describe("mozart init", () => {
       /\.worktrees\/\n\.mozart\/index\.sqlite\*/,
     );
     expect(new Ledger(repo).events().map((e) => e.type)).toEqual(["project.initialized"]);
+    // committed before the integration branch was cut, so story worktrees ignore them too
+    const { execFileSync } = await import("node:child_process");
+    const show = (ref: string) => execFileSync("git", ["show", ref], { cwd: repo }).toString();
+    expect(show("mozart/integration:.gitignore")).toMatch(/\.mozart-result\.json/);
+    expect(execFileSync("git", ["status", "--porcelain", ".gitignore"], { cwd: repo }).toString()).toBe("");
 
     const again = await initProject(repo);
     expect(again.created).toBe(false);

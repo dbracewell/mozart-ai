@@ -1,4 +1,5 @@
-# Mozart default team (illustrative; schema subject to change)
+# Mozart default team, annotated. The shipped default is config/team.default.yaml;
+# a project's .mozart/team.yaml is deep-merged over it (D2: Claude Code + agy).
 version: 1
 name: default-software-team
 
@@ -52,16 +53,17 @@ roles:
     agents:
       - { name: engineer-1 }
       - { name: engineer-2 }
-      - { name: engineer-3, harness: codex, model: gpt-5-codex }
+      - { name: engineer-3 }       # e.g. { name: engineer-3, harness: agy }
 
   tester:
     count: 1
-    harness: codex                 # different harness than most engineers
+    harness: agy                   # a different model from the engineers'
     permissions: reviewer
     prompt: prompts/tester.md
 
   security_engineer:
     count: 1
+    harness: agy
     permissions: reviewer
     prompt: prompts/security-engineer.md
     tools: [semgrep, gitleaks, npm-audit]   # used if installed

@@ -51,6 +51,7 @@ while sprint not done:
 
 - **Dependency policy:** default is "start after dependency merged". An option allows "start after dependency done" by branching from the dependency's branch (stacked branches) for more parallelism at higher merge risk.
 - **Integration branch:** default `mozart/integration` (or `main` directly when configured). Merged work lands here; new worktrees branch from its tip.
+- **Mozart checks, not the agent (Phase 1).** When an engineer reports `done`, Mozart commits any leftovers with the story prefix, requires at least one commit, and runs the project's test command itself. Red tests count as a failed attempt; the next attempt resumes the engineer's session with the failing output.
 
 ## Phase 4 - Verify
 
@@ -60,6 +61,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - Security: reviews diff, runs scanners.
 - Reviewer: reviews code quality.
 - Any `fail` → story returns to `changes_requested` with findings attached; the same engineer (with prior context) gets a fix run. After `max_review_cycles` (default 2) → escalate to SM, then human.
+- Phase 1: reviews of one story run one after another (reviews of different stories run in parallel). Mozart commits the tests a reviewer adds and re-runs the suite before accepting a `pass`. A review run that errors twice escalates the story. After `max_review_cycles` the story goes straight to the human.
 
 ## Phase 5 - Merge
 
@@ -91,6 +93,8 @@ draft ──► ready ──► in_progress ──► in_review ──► verifi
 1. Agent asks a question in its result → SM answers if it can (from design/memory).
 2. SM cannot → TM (technical) or PM (product).
 3. PM cannot → human, via dashboard notification and `mozart status`. The story stays `blocked`; other work continues.
+
+Phase 1 implements steps 1 and 3: a blocked story gets one SM triage run (repo root, planner profile) that answers from the design, ADRs and brief, or hands the question to the human (`mozart answer`). Routing to the TM or PM comes later. Escalated stories (retries or review cycles used up, story budget spent, merge conflict not resolved) wait for `mozart retry` or `mozart cancel`.
 
 ## Change requests mid-sprint
 

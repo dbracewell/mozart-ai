@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ProjectConfig } from "../config/project.ts";
+import { gitTry } from "../git/git.ts";
 import { removeWorktree } from "../git/worktree.ts";
 import type { Ledger } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
@@ -40,11 +41,19 @@ export function answerStory(ledger: Ledger, id: string, answer: string): string 
   return `${id} is ready again with your answer. Run \`mozart run\` to continue.`;
 }
 
-/** Escalated (or failed) story back to ready with a fresh retry and review allowance. */
-export function retryStory(ledger: Ledger, id: string, note?: string): string {
+/**
+ * Escalated or blocked story back to ready with a fresh retry and review allowance. Uncommitted
+ * leftovers in its worktree are discarded: the retry starts from the story's last commit.
+ */
+export async function retryStory(ledger: Ledger, id: string, note?: string): Promise<string> {
   const s = load(ledger, id);
   if (s.status !== "escalated" && s.status !== "blocked")
     throw new HumanCommandError(`${id} is ${s.status}: only escalated or blocked stories can be retried`);
+  if (s.worktree && existsSync(join(ledger.repo, s.worktree))) {
+    const wt = join(ledger.repo, s.worktree);
+    await gitTry(wt, ["reset", "-q", "--hard"]);
+    await gitTry(wt, ["clean", "-qfd"]);
+  }
   s.attempts = [];
   s.review_cycles = 0;
   s.reviews = [];

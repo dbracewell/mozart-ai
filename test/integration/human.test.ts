@@ -26,11 +26,15 @@ describe("human commands", () => {
     expect(p.ledger.readStory("S-001").status).toBe("escalated");
     expect(() => answerStory(p.ledger, "S-001", "x")).toThrow(HumanCommandError);
 
-    retryStory(p.ledger, "S-001", "Look in lib/ for the helper.");
+    await retryStory(p.ledger, "S-001", "Look in lib/ for the helper.");
     const s = p.ledger.readStory("S-001");
     expect(s).toMatchObject({ status: "ready", attempts: [] });
     await new Engine(p.rt, p.team).run();
     expect(p.ledger.readStory("S-001").status).toBe("done");
+    // retry clears attempts, but the metrics count from the status history (S-001 before the
+    // retry, and S-002, which no turn serves)
+    const { computeMetrics } = await import("../../src/report/metrics.ts");
+    expect(computeMetrics(p.ledger)).toMatchObject({ failedAttempts: 2, escalations: 2 });
 
     const msg = await cancelStory(p.ledger, p.project, "S-002");
     expect(msg).toMatch(/S-003/);

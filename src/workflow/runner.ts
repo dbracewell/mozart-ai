@@ -155,6 +155,8 @@ export function succeeded(r: RoleRunResult): boolean {
 /** One line describing why a run did not succeed. */
 export function failureText(r: RoleRunResult): string {
   const res = r.result;
+  if (res.violations?.length)
+    return `it changed files its role may not write, so Mozart reverted them: ${res.violations.join(", ")}`;
   if (res.outcome !== "completed") return `${res.outcome}${res.reason ? `: ${res.reason}` : ""}`;
   if (!res.agentResult) return `no valid result block (${res.agentResultError})`;
   return `${res.agentResult.status}: ${res.agentResult.summary}`;

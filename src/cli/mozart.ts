@@ -256,7 +256,12 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, o: { cwd: string; note?: string }) => {
     const { ledger } = await loadContext(resolve(o.cwd));
-    withLock(ledger, "retry", () => console.log(retryStory(ledger, id, o.note)));
+    ledger.acquireLock("retry");
+    try {
+      console.log(await retryStory(ledger, id, o.note));
+    } finally {
+      ledger.releaseLock();
+    }
   });
 
 program

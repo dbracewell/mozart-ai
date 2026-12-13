@@ -127,6 +127,21 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 - Concurrency limit is global (e.g. 4) and per role (e.g. engineers 3, testers 1).
 - On restart, the daemon replays `events.jsonl`, marks orphaned runs as `interrupted`, and reschedules.
 
+**Phase 1 implementation.** There is no daemon yet (Phase 2). `mozart run` runs in the foreground: it drives the sprint until it is done, needs the human, or hits the sprint budget, then exits. Every step follows from the story's status in the ledger, so Ctrl-C (which cancels running agents and puts their stories back) or a crash is safe, and running `mozart run` again resumes. A `.mozart/lock` file (pid, taken over when the pid is dead) stops two commands from writing at once. The CLI:
+
+| Command | What it does |
+|---|---|
+| `mozart init` | `.mozart/` layout, `project.yaml` (test command guessed), gitignore entries, `mozart/integration` |
+| `mozart team` | the resolved team, with each harness's probe |
+| `mozart chat pm [--brief <file>]` | the PM interview, or a draft from a written brief |
+| `mozart approve features\|design\|sprint` | gates G1, G2, G3 |
+| `mozart plan [--redo design\|backlog] [--check] [--show]` | TM design, SM backlog, validation with repair rounds, waves, `sprints/sprint-01.yaml` |
+| `mozart run` | the sprint loop |
+| `mozart answer S-x "…"`, `retry S-x [--note]`, `cancel S-x` | human interventions (counted as `human.intervention` events) |
+| `mozart status [--json]`, `board`, `report [--no-agent]` | where things stand; the PM report with computed numbers |
+| `mozart learnings [--accept ids\|all] [--reject ids]` | review learnings agents recorded |
+| `mozart probe`, `mozart agent` | harness checks and one-shot runs, for debugging |
+
 ## Agent contract (all roles)
 
 Every agent run receives a prompt package and must return a **result block** (Mozart asks for JSON in a fenced block or a file `.mozart-result.json` in the worktree):

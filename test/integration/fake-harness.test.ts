@@ -213,6 +213,12 @@ describe("write enforcement (H3)", () => {
     expect(readFileSync(join(repo, "src/app.js"), "utf8")).toBe("original\n");
     expect(existsSync(join(repo, "src/new.js"))).toBe(false);
     expect(readFileSync(join(repo, "test/b.test.js"), "utf8")).toBe("new test\n");
+    // the reverts are committed on top of the run's commit: nothing is left staged or dirty
+    const { execFileSync } = await import("node:child_process");
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repo }).toString()).toBe("");
+    expect(execFileSync("git", ["log", "-1", "--format=%s"], { cwd: repo }).toString()).toMatch(
+      /^Mozart: revert writes outside the allowed paths \(src\/app.js, src\/new.js\)/,
+    );
   });
 
   it("ignores files that were already changed and paths Mozart owns", async () => {
@@ -245,5 +251,10 @@ describe("write enforcement (H3)", () => {
     const { isAllowedWrite } = await import("../../src/harness/profiles.ts");
     expect(isAllowedWrite(PROFILES.engineer, "src/x.ts")).toBe(true);
     expect(isAllowedWrite(PROFILES.engineer, ".mozart/backlog/stories/S-1.yaml")).toBe(false);
+    // `**` covers dot-files (path.matchesGlob alone does not)
+    expect(isAllowedWrite(PROFILES.engineer, ".gitignore")).toBe(true);
+    expect(isAllowedWrite(PROFILES.engineer, ".github/workflows/ci.yml")).toBe(true);
+    expect(isAllowedWrite(PROFILES.reviewer, "test/.fixtures/a.json")).toBe(true);
+    expect(isAllowedWrite(PROFILES.reviewer, ".gitignore")).toBe(false);
   });
 });

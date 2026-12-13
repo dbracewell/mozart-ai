@@ -31,6 +31,8 @@ Goal: idea → plan → parallel execution → merged code, locally, in the term
 
 Exit: Mozart builds a small sample app (e.g. a TODO API + CLI, ~10-15 stories) end to end with ≤ 3 human interventions beyond gates.
 
+**Done 2026-12-13:** a TODO API + CLI (13 stories, 34 points) built from a written brief in 47 minutes, $6.54 notional, 3 interventions (two caused by Mozart gaps fixed during the run). See the [Phase 1 exit report](spikes/phase-1-exit.md); its "Findings to act on in Phase 2" feed the Phase 2 backlog.
+
 ## Phase 2 - Visibility (M)
 
 - E9 Dashboard: Needs-you, Board, DAG, Activity, Story detail, Costs.
