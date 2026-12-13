@@ -210,6 +210,50 @@ function reviewDecision(s: FakeForgeState, pr: FakePr): string {
   return s.requireReview ? "REVIEW_REQUIRED" : "";
 }
 
+// --- shared operations ---
+
+function createPr(
+  s: FakeForgeState,
+  o: { head: string; base: string; title: string; body: string; draft: boolean },
+  dupMessage: (n: number) => string,
+): FakePr {
+  if (!sha(s, o.head)) fail(`pull request create failed: Head sha can't be blank, Head ref must be a branch`);
+  const dup = s.prs.find((p) => p.head === o.head && p.base === o.base && p.state === "OPEN");
+  if (dup) fail(dupMessage(dup.number));
+  s.nextNumber ??= 1;
+  const pr: FakePr = {
+    number: s.nextNumber++,
+    ...o,
+    state: "OPEN",
+    reviews: [],
+    comments: [],
+    lineComments: [],
+    runs: {},
+  };
+  s.prs.push(pr);
+  return pr;
+}
+
+function mergePr(s: FakeForgeState, pr: FakePr, method: "squash" | "merge" | "rebase"): void {
+  if (pr.state !== "OPEN") fail(`Pull request #${pr.number} is not open`);
+  if (pr.draft) fail(`Pull request #${pr.number} is still a draft`);
+  if (s.requireReview && reviewDecision(s, pr) !== "APPROVED")
+    fail(`Pull request #${pr.number} is not mergeable: the base branch policy prohibits the merge.`);
+  mergeOnRemote(s, pr, method);
+  pr.state = "MERGED";
+}
+
+function createIssue(s: FakeForgeState, title: string, body: string, labels: string[]): FakeIssue {
+  s.nextNumber ??= 1;
+  const issue: FakeIssue = { number: s.nextNumber++, title, body, labels, state: "OPEN" };
+  s.issues.push(issue);
+  return issue;
+}
+
+function findIssue(s: FakeForgeState, n: string | undefined): FakeIssue {
+  return s.issues.find((i) => String(i.number) === n) ?? fail(`issue ${n} not found`);
+}
+
 // --- gh ---
 
 function argsOf(argv: string[]) {
@@ -274,27 +318,18 @@ function gh(s: FakeForgeState, argv: string[]): string {
   if (a === "pr" && b === "create") {
     const head = opt("--head", "-H") ?? fail("--head required");
     const base = opt("--base", "-B") ?? s.defaultBranch;
-    if (!sha(s, head)) fail(`pull request create failed: Head sha can't be blank, Head ref must be a branch`);
-    const dup = s.prs.find((p) => p.head === head && p.base === base && p.state === "OPEN");
-    if (dup)
-      fail(
-        `a pull request for branch "${head}" into branch "${base}" already exists:\n${HOST}/${s.repo}/pull/${dup.number}`,
-      );
-    s.nextNumber ??= 1;
-    const pr: FakePr = {
-      number: s.nextNumber++,
-      head,
-      base,
-      title: opt("--title", "-t") ?? head,
-      body: read(opt("--body-file", "-F")),
-      state: "OPEN",
-      draft: has("--draft", "-d"),
-      reviews: [],
-      comments: [],
-      lineComments: [],
-      runs: {},
-    };
-    s.prs.push(pr);
+    const pr = createPr(
+      s,
+      {
+        head,
+        base,
+        title: opt("--title", "-t") ?? head,
+        body: read(opt("--body-file", "-F")),
+        draft: has("--draft", "-d"),
+      },
+      (n) =>
+        `a pull request for branch "${head}" into branch "${base}" already exists:\n${HOST}/${s.repo}/pull/${n}`,
+    );
     return `${HOST}/${s.repo}/pull/${pr.number}\n`;
   }
   if (a === "pr" && b === "list") {
@@ -338,10 +373,6 @@ function gh(s: FakeForgeState, argv: string[]): string {
   }
   if (a === "pr" && b === "merge") {
     const pr = findPr(s, argv[2]);
-    if (pr.state !== "OPEN") fail(`Pull request #${pr.number} is not open`);
-    if (pr.draft) fail(`Pull request #${pr.number} is still a draft`);
-    if (s.requireReview && reviewDecision(s, pr) !== "APPROVED")
-      fail(`Pull request #${pr.number} is not mergeable: the base branch policy prohibits the merge.`);
     const method = has("--merge", "-m")
       ? "merge"
       : has("--rebase", "-r")
@@ -349,8 +380,7 @@ function gh(s: FakeForgeState, argv: string[]): string {
         : has("--squash", "-s")
           ? "squash"
           : fail("--merge, --rebase, or --squash required when not running interactively");
-    mergeOnRemote(s, pr, method);
-    pr.state = "MERGED";
+    mergePr(s, pr, method);
     return "";
   }
   if (a === "run" && b === "view") {
@@ -423,6 +453,317 @@ function ghIssue(s: FakeForgeState, argv: string[]): string {
   return fail(`fake gh issue: unsupported ${b}`, 2);
 }
 
+// --- glab (GitLab's REST shapes; :id is the current project) ---
+
+function glMr(s: FakeForgeState, pr: FakePr, advance: boolean) {
+  const run = currentRun(s, pr, advance);
+  const conflict = pr.state === "OPEN" && mergeable(s, pr) === "CONFLICTING";
+  const d = reviewDecision(s, pr);
+  return {
+    iid: pr.number,
+    web_url: `${HOST}/${s.repo}/-/merge_requests/${pr.number}`,
+    title: pr.title,
+    description: pr.body,
+    state: pr.state === "OPEN" ? "opened" : pr.state === "MERGED" ? "merged" : "closed",
+    draft: pr.draft,
+    source_branch: pr.head,
+    target_branch: pr.base,
+    sha: sha(s, pr.head) ?? "",
+    merge_status: conflict ? "cannot_be_merged" : "can_be_merged",
+    detailed_merge_status: conflict
+      ? "conflict"
+      : d === "CHANGES_REQUESTED"
+        ? "requested_changes"
+        : "mergeable",
+    head_pipeline: run
+      ? {
+          id: run.id,
+          status: run.pollsLeft > 0 ? "running" : run.outcome === "success" ? "success" : "failed",
+          web_url: `${HOST}/${s.repo}/-/pipelines/${run.id}`,
+        }
+      : null,
+  };
+}
+
+function glab(s: FakeForgeState, argv: string[]): string {
+  const { opt, has } = argsOf(argv);
+  const [a, b] = argv;
+  const url = (n: number) => `${HOST}/${s.repo}/-/merge_requests/${n}`;
+  if (a === "--version") return `glab ${s.version ?? "1.53.0"} (fake)\n`;
+  if (s.authenticated === false) fail("No token provided: run glab auth login", 1);
+  if (a === "auth" && b === "status") return "";
+  if (a === "repo" && b === "view")
+    return JSON.stringify({ path_with_namespace: s.repo, default_branch: s.defaultBranch });
+  if (a === "mr" && b === "create") {
+    const head = opt("--source-branch", "-s") ?? fail("--source-branch required");
+    const base = opt("--target-branch", "-b") ?? s.defaultBranch;
+    const pr = createPr(
+      s,
+      {
+        head,
+        base,
+        title: opt("--title", "-t") ?? head,
+        body: opt("--description", "-d") ?? "",
+        draft: has("--draft"),
+      },
+      (n) => `Another open merge request already exists for this source branch: !${n}`,
+    );
+    return `Creating merge request for ${head} into ${base}\n!${pr.number} ${pr.title}\n ${url(pr.number)}\n`;
+  }
+  if (a === "mr" && b === "view") return JSON.stringify(glMr(s, findPr(s, argv[2]), true));
+  if (a === "mr" && b === "update") {
+    const pr = findPr(s, argv[2]);
+    pr.title = opt("--title", "-t") ?? pr.title;
+    pr.body = opt("--description", "-d") ?? pr.body;
+    return `${url(pr.number)}\n`;
+  }
+  if (a === "mr" && b === "note") {
+    findPr(s, argv[2]).comments.push(opt("--message", "-m") ?? "");
+    return "";
+  }
+  if (a === "mr" && b === "approve") {
+    findPr(s, argv[2]).reviews.push({ state: "APPROVED", body: "", submittedAt: new Date().toISOString() });
+    return "";
+  }
+  if (a === "mr" && b === "merge") {
+    mergePr(
+      s,
+      findPr(s, argv[2]),
+      has("--squash", "-s") ? "squash" : has("--rebase", "-r") ? "rebase" : "merge",
+    );
+    return "";
+  }
+  if (a === "api") return glabApi(s, b ?? "");
+  if (a === "issue" && b === "create") {
+    const labels = (opt("--label", "-l") ?? "").split(",").filter(Boolean);
+    const i = createIssue(s, opt("--title", "-t") ?? "", opt("--description", "-d") ?? "", labels);
+    return `${HOST}/${s.repo}/-/issues/${i.number}\n`;
+  }
+  if (a === "issue" && b === "view") {
+    const i = findIssue(s, argv[2]);
+    return JSON.stringify({
+      iid: i.number,
+      title: i.title,
+      labels: i.labels,
+      state: i.state === "OPEN" ? "opened" : "closed",
+    });
+  }
+  if (a === "issue" && b === "update") {
+    const i = findIssue(s, argv[2]);
+    i.title = opt("--title", "-t") ?? i.title;
+    i.body = opt("--description", "-d") ?? i.body;
+    for (const l of (opt("--label", "-l") ?? "").split(",").filter(Boolean))
+      if (!i.labels.includes(l)) i.labels.push(l);
+    const rm = (opt("--unlabel", "-u") ?? "").split(",").filter(Boolean);
+    i.labels = i.labels.filter((l) => !rm.includes(l));
+    return "";
+  }
+  if (a === "issue" && (b === "close" || b === "reopen")) {
+    findIssue(s, argv[2]).state = b === "close" ? "CLOSED" : "OPEN";
+    return "";
+  }
+  return fail(`fake glab: unsupported command: ${argv.slice(0, 3).join(" ")}`, 2);
+}
+
+function glabApi(s: FakeForgeState, path: string): string {
+  const [route, query = ""] = path.split("?");
+  const q = new URLSearchParams(query);
+  let m: RegExpExecArray | null;
+  if (route === "projects/:id/merge_requests") {
+    const want = q.get("state") ?? "opened";
+    const prs = s.prs
+      .filter(
+        (p) =>
+          (!q.get("source_branch") || p.head === q.get("source_branch")) &&
+          (!q.get("target_branch") || p.base === q.get("target_branch")),
+      )
+      .map((p) => glMr(s, p, false))
+      .filter((p) => want === "all" || p.state === want);
+    return JSON.stringify(prs);
+  }
+  if ((m = /^projects\/:id\/merge_requests\/(\d+)\/approvals$/.exec(route!))) {
+    const pr = findPr(s, m[1]);
+    const approved = reviewDecision(s, pr) === "APPROVED";
+    return JSON.stringify({ approved, approvals_left: s.requireReview && !approved ? 1 : 0 });
+  }
+  if ((m = /^projects\/:id\/merge_requests\/(\d+)\/notes$/.exec(route!))) {
+    const pr = findPr(s, m[1]);
+    return JSON.stringify([
+      ...pr.reviews
+        .filter((r) => r.body)
+        .map((r) => ({ body: r.body, system: false, created_at: r.submittedAt })),
+      ...pr.lineComments.map((c) => ({
+        body: c.body,
+        system: false,
+        created_at: c.created_at,
+        position: { new_path: c.path, new_line: c.line },
+      })),
+    ]);
+  }
+  if ((m = /^projects\/:id\/pipelines\/(\d+)\/jobs$/.exec(route!))) {
+    const run =
+      s.prs.flatMap((p) => Object.values(p.runs)).find((r) => r.id === Number(m![1])) ??
+      fail("404 Not found");
+    return JSON.stringify([
+      {
+        id: run.id * 10,
+        name: run.name,
+        status: run.pollsLeft > 0 ? "running" : run.outcome === "success" ? "success" : "failed",
+      },
+    ]);
+  }
+  if ((m = /^projects\/:id\/jobs\/(\d+)\/trace$/.exec(route!))) {
+    const run =
+      s.prs.flatMap((p) => Object.values(p.runs)).find((r) => r.id * 10 === Number(m![1])) ??
+      fail("404 Not found");
+    return `${run.log}\n`;
+  }
+  return fail(`fake glab api: unsupported path ${path}`, 2);
+}
+
+// --- tea api (Gitea's REST shapes) ---
+
+function gtPr(s: FakeForgeState, pr: FakePr) {
+  const m = pr.state === "OPEN" ? mergeable(s, pr) : "UNKNOWN";
+  return {
+    number: pr.number,
+    html_url: `${HOST}/${s.repo}/pulls/${pr.number}`,
+    title: pr.title,
+    body: pr.body,
+    state: pr.state === "OPEN" ? "open" : "closed",
+    merged: pr.state === "MERGED",
+    mergeable: m === "UNKNOWN" ? null : m === "MERGEABLE",
+    head: { ref: pr.head, sha: sha(s, pr.head) ?? "" },
+    base: { ref: pr.base },
+  };
+}
+
+function tea(s: FakeForgeState, argv: string[]): string {
+  if (argv[0] === "--version") return `Version: ${s.version ?? "0.10.1"}\tgolang: go1.24 (fake)\n`;
+  if (argv[0] !== "api") return fail(`fake tea: unsupported command ${argv[0]}`, 2);
+  if (s.authenticated === false) fail("Error: no login found", 1);
+  const { opt } = argsOf(argv);
+  const method = (opt("-X", "--method") ?? "GET").toUpperCase();
+  const data = opt("-d", "--data");
+  const body = (
+    data ? JSON.parse(data.startsWith("@") ? readFileSync(data.slice(1), "utf8") : data) : {}
+  ) as Record<string, unknown>;
+  const path = argv[argv.length - 1]!.replace(/^\/?api\/v1\//, "");
+  const [route, query = ""] = path.split("?");
+  const q = new URLSearchParams(query);
+  const r = route!.replace(/^repos\/[^/]+\/[^/]+/, "repos/R");
+  const html = (kind: string, n: number) => `${HOST}/${s.repo}/${kind}/${n}`;
+  let m: RegExpExecArray | null;
+  if (r === "user") return JSON.stringify({ login: "fake" });
+  if (r === "repos/R") return JSON.stringify({ full_name: s.repo, default_branch: s.defaultBranch });
+  if (r === "repos/R/pulls" && method === "POST") {
+    const pr = createPr(
+      s,
+      {
+        head: String(body.head),
+        base: String(body.base),
+        title: String(body.title ?? ""),
+        body: String(body.body ?? ""),
+        draft: /^WIP:/.test(String(body.title)),
+      },
+      (n) => `pull request already exists for these targets [id: ${n}]`,
+    );
+    return JSON.stringify(gtPr(s, pr));
+  }
+  if (r === "repos/R/pulls") {
+    const state = q.get("state") ?? "open";
+    return JSON.stringify(
+      s.prs
+        .filter((p) => state === "all" || (state === "open") === (p.state === "OPEN"))
+        .map((p) => gtPr(s, p)),
+    );
+  }
+  if ((m = /^repos\/R\/pulls\/(\d+)$/.exec(r))) {
+    const pr = findPr(s, m[1]);
+    if (method === "PATCH") {
+      if (typeof body.title === "string") pr.title = body.title;
+      if (typeof body.body === "string") pr.body = body.body;
+    }
+    return JSON.stringify(gtPr(s, pr));
+  }
+  if ((m = /^repos\/R\/pulls\/(\d+)\/merge$/.exec(r))) {
+    const how = String(body.Do ?? "merge");
+    mergePr(s, findPr(s, m[1]), how === "squash" ? "squash" : how === "rebase" ? "rebase" : "merge");
+    return "";
+  }
+  if ((m = /^repos\/R\/pulls\/(\d+)\/reviews$/.exec(r))) {
+    const pr = findPr(s, m[1]);
+    if (method === "POST") {
+      const ev = String(body.event ?? "COMMENT");
+      pr.reviews.push({
+        state: ev === "APPROVED" ? "APPROVED" : ev === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED",
+        body: String(body.body ?? ""),
+        submittedAt: new Date().toISOString(),
+      });
+      return "{}";
+    }
+    return JSON.stringify(
+      pr.reviews.map((x) => ({
+        state:
+          x.state === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : x.state === "COMMENTED" ? "COMMENT" : x.state,
+        body: x.body,
+        submitted_at: x.submittedAt,
+      })),
+    );
+  }
+  if ((m = /^repos\/R\/commits\/([0-9a-f]+)\/status$/.exec(r))) {
+    const pr = s.prs.find((p) => sha(s, p.head) === m![1]);
+    const run = pr && currentRun(s, pr, true);
+    if (!run) return JSON.stringify({ state: "", statuses: [] });
+    const st = run.pollsLeft > 0 ? "pending" : run.outcome;
+    return JSON.stringify({
+      state: st,
+      statuses: [{ context: run.name, status: st, target_url: `${HOST}/${s.repo}/actions/runs/${run.id}` }],
+    });
+  }
+  if ((m = /^repos\/R\/issues\/(\d+)\/comments$/.exec(r))) {
+    const n = m[1];
+    const pr = s.prs.find((p) => String(p.number) === n);
+    if (pr) pr.comments.push(String(body.body ?? ""));
+    return "{}";
+  }
+  if (r === "repos/R/labels") {
+    s.labels ??= [];
+    if (method === "POST") {
+      s.labels.push(String(body.name));
+      return JSON.stringify({ id: s.labels.length, name: body.name });
+    }
+    return JSON.stringify(s.labels.map((name, i) => ({ id: i + 1, name })));
+  }
+  const labelNames = (ids: unknown) =>
+    ((ids as number[] | undefined) ?? []).map(
+      (id) => (s.labels ?? [])[id - 1] ?? fail(`label ${id} not found`),
+    );
+  if (r === "repos/R/issues" && method === "POST") {
+    const i = createIssue(s, String(body.title ?? ""), String(body.body ?? ""), labelNames(body.labels));
+    return JSON.stringify({ number: i.number, html_url: html("issues", i.number) });
+  }
+  if ((m = /^repos\/R\/issues\/(\d+)$/.exec(r))) {
+    const i = findIssue(s, m[1]);
+    if (method === "PATCH") {
+      if (typeof body.title === "string") i.title = body.title;
+      if (typeof body.body === "string") i.body = body.body;
+      if (body.state === "closed" || body.state === "open")
+        i.state = body.state === "closed" ? "CLOSED" : "OPEN";
+    }
+    return JSON.stringify({
+      number: i.number,
+      html_url: html("issues", i.number),
+      state: i.state.toLowerCase(),
+    });
+  }
+  if ((m = /^repos\/R\/issues\/(\d+)\/labels$/.exec(r)) && method === "PUT") {
+    findIssue(s, m[1]).labels = labelNames(body.labels);
+    return "[]";
+  }
+  return fail(`fake tea api: unsupported ${method} ${path}`, 2);
+}
+
 // --- main ---
 
 export function fakeForgeMain(
@@ -434,6 +775,8 @@ export function fakeForgeMain(
     const out = withState(statePath, (s) => {
       (s.calls ??= []).push(`${personality} ${argv.join(" ")}`);
       if (personality === "gh") return gh(s, argv);
+      if (personality === "glab") return glab(s, argv);
+      if (personality === "tea") return tea(s, argv);
       return fail(`fake forge: unknown personality ${personality}`, 2);
     });
     return { code: 0, out, err: "" };

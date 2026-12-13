@@ -26,6 +26,8 @@ export interface FakeProjectOptions {
   project?: Record<string, unknown>;
   /** Merge through a fake GitHub (bin/mozart-fake-forge.ts) with this initial state. */
   forge?: Partial<FakeForgeState>;
+  /** Which forge the fake plays (default github). */
+  provider?: "github" | "gitlab" | "gitea";
 }
 
 export async function fakeProject(
@@ -34,7 +36,10 @@ export async function fakeProject(
 ): Promise<FakeProject> {
   const repo = tempRepo(opts.files ?? { "README.md": "toy\n" });
   await initProject(repo, { testCommand: opts.testCommand ?? "true" });
-  const forge = opts.forge ? fakeForge(repo, opts.forge) : undefined;
+  const provider = opts.provider ?? "github";
+  const forge = opts.forge
+    ? fakeForge(repo, opts.forge, ({ github: "gh", gitlab: "glab", gitea: "tea" } as const)[provider])
+    : undefined;
   const sc = writeScenario(tempDir(), scenario);
   const h = `fake:${sc}`;
   writeFileSync(
@@ -52,7 +57,7 @@ export async function fakeProject(
       workflow: { retro: false },
       notifications: { desktop: false },
       ...(forge && {
-        git: { provider: "github", cli: forge.cli, poll_seconds: 0.05, ci_grace_seconds: 0 },
+        git: { provider, cli: forge.cli, poll_seconds: 0.05, ci_grace_seconds: 0 },
       }),
     });
     writeFileSync(p, stringify(opts.project ? deepMerge(merged, opts.project) : merged));

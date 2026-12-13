@@ -1,7 +1,7 @@
 // The cloud merge flow (Phase 3) against the fake forge: PRs into the remote integration branch,
 // CI, the human review gate, crash recovery, and the promote PR.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
@@ -263,5 +263,104 @@ describe("cloud merge (fake GitHub)", () => {
     expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(
       p.forge!.git("rev-parse", "mozart/integration"),
     );
+  });
+});
+
+// GitLab (glab) and Gitea (tea) are verified only against the fake forge: the same flow, their shapes.
+describe.each(["gitlab", "gitea"] as const)("cloud merge (fake %s)", (provider) => {
+  it("merges through merge requests, fixes a CI failure on the same one, and opens the promote request", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "CI failed on PR #1",
+            steps: [{ write: "src/ci-fix.txt", content: "fixed\n" }, { commit: "S-001: fix CI" }],
+            final: RESULT_DONE({ summary: "fixed CI" }),
+          },
+          eng("S-001"),
+          eng("S-002"),
+        ],
+      },
+      [{ id: "S-001" }, { id: "S-002", depends_on: ["S-001"] }],
+      {
+        ...OPTS,
+        provider,
+        forge: {
+          checks: [
+            { head: "S-001", outcomes: ["failure", "success"], pendingPolls: 1, log: "FAIL only-in-ci" },
+            { outcomes: ["success"] },
+          ],
+        },
+      },
+    );
+    const { e } = engine(p);
+    expect((await e.run()).status).toBe("done");
+    const prs = p.forge!.state().prs;
+    expect(prs.map((x) => [x.number, x.base, x.state])).toEqual([
+      [1, "mozart/integration", "MERGED"],
+      [2, "mozart/integration", "MERGED"],
+      [3, "main", "OPEN"],
+    ]);
+    expect(p.ledger.readStory("S-001").pr).toMatchObject({ number: 1, state: "merged", ci_failures: 1 });
+    const impl = p.ledger.runs().filter((r) => r.kind === "implement" && r.story === "S-001");
+    const fixPrompt = readFileSync(join(p.ledger.runDir(impl[1]!.id), "prompt.md"), "utf8");
+    // GitLab returns the job's trace; Gitea's API has no logs, so its check is named with a link
+    expect(fixPrompt).toContain(
+      provider === "gitlab" ? "FAIL only-in-ci" : "test: failed (https://forge.test/",
+    );
+    expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(
+      p.forge!.git("rev-parse", "mozart/integration"),
+    );
+    expect(p.forge!.git("show", "mozart/integration:src/ci-fix.txt")).toBe("fixed");
+    expect(p.ledger.currentSprint()!.promote).toMatchObject({ number: 3 });
+  });
+
+  it("waits for an approval when required", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      provider,
+      forge: { requireReview: true },
+      project: { git: { require_human_pr_review: true, promote_pr: false } },
+    });
+    const { e } = engine(p);
+    const done = e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "review");
+    if (provider === "gitlab") p.forge!.run("mr", "approve", "1");
+    else {
+      const f = join(p.forge!.dir, "review.json");
+      writeFileSync(f, JSON.stringify({ event: "APPROVED" }));
+      p.forge!.run("api", "-X", "POST", "-d", `@${f}`, "repos/o/r/pulls/1/reviews");
+    }
+    e.checkPrs();
+    expect((await done).status).toBe("done");
+    expect(p.ledger.readStory("S-001").pr).toMatchObject({ state: "merged", review: "approved" });
+  });
+});
+
+describe.each(["github", "gitlab", "gitea"] as const)("issue mirroring (fake %s)", (provider) => {
+  it("keeps one issue per story in step with its status, and closes it when done", async () => {
+    const p = await sprintProject(
+      { turns: [eng("S-001"), eng("S-002")] },
+      [{ id: "S-001" }, { id: "S-002" }],
+      {
+        ...OPTS,
+        provider,
+        forge: {},
+        project: { git: { mirror_issues: true, promote_pr: false } },
+      },
+    );
+    expect((await engine(p).e.run()).status).toBe("done");
+    const issues = p.forge!.state().issues;
+    expect(issues.map((i) => i.title).sort()).toEqual(["S-001: Story S-001", "S-002: Story S-002"]);
+    for (const i of issues) {
+      expect(i.state).toBe("CLOSED");
+      expect(i.labels.sort()).toEqual(["E-1", "mozart", "status:done"]);
+      expect(i.body).toContain("**Status:** done");
+      expect(i.body).toMatch(/\*\*Pull request:\*\* #\d+ \(merged\)/);
+    }
+    const s = p.ledger.readStory("S-001");
+    expect(s.issue).toMatchObject({ status: "done" });
+    expect(p.ledger.events().filter((x) => x.type === "issue.created")).toHaveLength(2);
+    expect(p.ledger.events().some((x) => x.type === "mirror.error")).toBe(false);
   });
 });

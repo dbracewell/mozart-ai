@@ -171,3 +171,110 @@ describe("GitHub provider", () => {
     expect(redact("glpat-abcdefghijklmnop1234")).toBe("[REDACTED]");
   });
 });
+
+describe("GitLab provider", () => {
+  const mr = (extra: Record<string, unknown> = {}) => ({
+    iid: 5,
+    web_url: "https://gitlab.example/g/p/-/merge_requests/5",
+    state: "opened",
+    source_branch: "mozart/S-001-x",
+    target_branch: "mozart/integration",
+    sha: "abc",
+    merge_status: "can_be_merged",
+    detailed_merge_status: "mergeable",
+    head_pipeline: { id: 77, status: "running", web_url: "https://gitlab.example/g/p/-/pipelines/77" },
+    ...extra,
+  });
+
+  it("maps merge requests, pipelines and approvals", async () => {
+    const { parseGlMr } = await import("../../src/git/providers/gitlab.ts");
+    expect(parseGlMr(mr())).toMatchObject({
+      number: 5,
+      state: "open",
+      mergeable: "yes",
+      rollup: "pending",
+      review: "none",
+    });
+    expect(parseGlMr(mr({ head_pipeline: { id: 77, status: "failed" } })).rollup).toBe("failure");
+    expect(parseGlMr(mr({ head_pipeline: null })).rollup).toBe("none");
+    expect(parseGlMr(mr({ detailed_merge_status: "conflict" })).mergeable).toBe("no");
+    expect(parseGlMr(mr({ detailed_merge_status: "checking" })).mergeable).toBe("unknown");
+    expect(parseGlMr(mr({ state: "merged" }), { approved: true, approvals_left: 0 })).toMatchObject({
+      state: "merged",
+      review: "approved",
+    });
+    expect(parseGlMr(mr(), { approved: false, approvals_left: 1 }).review).toBe("required");
+    expect(parseGlMr(mr({ detailed_merge_status: "requested_changes" })).review).toBe("changes_requested");
+  });
+
+  it("maps merge methods to glab flags", async () => {
+    const { GitLabProvider } = await import("../../src/git/providers/gitlab.ts");
+    const { exec, calls } = recorder({});
+    const gl = new GitLabProvider("/repo", exec);
+    await gl.merge(5, "squash");
+    await gl.merge(5, "rebase");
+    await gl.merge(5, "merge");
+    expect(calls).toEqual([
+      ["glab", "mr", "merge", "5", "--yes", "--squash"],
+      ["glab", "mr", "merge", "5", "--yes", "--rebase"],
+      ["glab", "mr", "merge", "5", "--yes"],
+    ]);
+  });
+});
+
+describe("Gitea provider", () => {
+  it("maps pull requests, commit statuses and reviews", async () => {
+    const { parseGtPr } = await import("../../src/git/providers/gitea.ts");
+    const pr = {
+      number: 3,
+      html_url: "https://gitea.example/o/r/pulls/3",
+      state: "open",
+      merged: false,
+      mergeable: true,
+      head: { ref: "mozart/S-001-x", sha: "abc" },
+      base: { ref: "mozart/integration" },
+    };
+    expect(
+      parseGtPr(pr, { statuses: [{ context: "ci/test", status: "pending" }] }, [
+        { state: "REQUEST_CHANGES" },
+        { state: "APPROVED" },
+      ]),
+    ).toMatchObject({ state: "open", mergeable: "yes", rollup: "pending", review: "approved" });
+    expect(
+      parseGtPr({ ...pr, mergeable: null }, { statuses: [{ context: "a", status: "error" }] }),
+    ).toMatchObject({
+      mergeable: "unknown",
+      rollup: "failure",
+    });
+    expect(parseGtPr({ ...pr, state: "closed", merged: true }).state).toBe("merged");
+    expect(parseGtPr(pr, {}, [{ state: "APPROVED", dismissed: true }]).review).toBe("none");
+  });
+
+  it("finds owner/name in remote URLs", async () => {
+    const { repoFromUrl } = await import("../../src/git/providers/gitea.ts");
+    expect(repoFromUrl("https://gitea.example/owner/name.git")).toBe("owner/name");
+    expect(repoFromUrl("git@gitea.example:owner/name.git")).toBe("owner/name");
+    expect(repoFromUrl("ssh://git@gitea.example:2222/owner/name.git")).toBe("owner/name");
+    expect(repoFromUrl("/tmp/x/remote.git")).toBe("local/remote");
+  });
+
+  it("sends JSON bodies through a file with tea api", async () => {
+    const { GiteaProvider } = await import("../../src/git/providers/gitea.ts");
+    const bodies: string[] = [];
+    const calls: string[][] = [];
+    const exec: Exec = async (bin, argv) => {
+      calls.push([bin, ...argv]);
+      const d = argv.indexOf("-d");
+      if (d >= 0) bodies.push((await import("node:fs")).readFileSync(argv[d + 1]!.slice(1), "utf8"));
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const { tempRepo } = await import("../helpers/tmp.ts");
+    const { execFileSync } = await import("node:child_process");
+    const repo = tempRepo();
+    execFileSync("git", ["remote", "add", "origin", "https://gitea.example/o/r.git"], { cwd: repo });
+    await new GiteaProvider(repo, exec).merge(3, "squash");
+    expect(calls[0]!.slice(0, 4)).toEqual(["tea", "api", "-X", "POST"]);
+    expect(calls[0]!.at(-1)).toBe("repos/o/r/pulls/3/merge");
+    expect(JSON.parse(bodies[0]!)).toEqual({ Do: "squash" });
+  });
+});

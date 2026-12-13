@@ -272,7 +272,18 @@ export class GitHubProvider implements GitProvider {
     await this.gh(["pr", "merge", String(n), `--${method}`]);
   }
 
+  private labels = new Set<string>();
+
+  /** gh refuses labels the repository does not have; --force creates or updates them. */
+  private async ensureLabels(names: string[]): Promise<void> {
+    for (const l of names.filter((x) => !this.labels.has(x))) {
+      await this.gh(["label", "create", l, "--force", "--color", "8a8a8a"]);
+      this.labels.add(l);
+    }
+  }
+
   async createIssue(o: IssueInput): Promise<{ number: number; url: string }> {
+    await this.ensureLabels(o.labels);
     const argv = ["issue", "create", "--title", o.title, "--body-file", o.bodyFile];
     for (const l of o.labels) argv.push("--label", l);
     const url = (await this.gh(argv)).trim();
@@ -284,6 +295,7 @@ export class GitHubProvider implements GitProvider {
       labels?: { name: string }[];
       state?: string;
     };
+    await this.ensureLabels(o.labels);
     const have = new Set((view.labels ?? []).map((l) => l.name));
     const argv = ["issue", "edit", String(n), "--title", o.title, "--body-file", o.bodyFile];
     for (const l of o.labels.filter((l) => !have.has(l))) argv.push("--add-label", l);

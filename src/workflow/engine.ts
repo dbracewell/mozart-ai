@@ -14,6 +14,7 @@ import type { Story, StoryNote } from "../ledger/schemas.ts";
 import { createProvider } from "../git/providers/index.ts";
 import type { GitProvider } from "../git/providers/types.ts";
 import { cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
+import { IssueMirror } from "./mirror.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
@@ -69,6 +70,8 @@ export class Engine {
   private sprintCost = 0;
   /** The forge stories merge through; undefined for a local project. */
   private readonly provider: GitProvider | undefined;
+  /** One-way issue mirroring, with git.mirror_issues. */
+  private readonly mirror: IssueMirror | undefined;
   /** Sleeping PR polls, woken by checkPrs() or a stop. */
   private wakers = new Set<() => void>();
 
@@ -79,6 +82,10 @@ export class Engine {
     this.broker = new ContextBroker(rt.ledger, rt.project);
     this.backoffMs = opts.rateLimitBackoffMs ?? 60_000;
     this.provider = createProvider(rt.ledger.repo, rt.project);
+    this.mirror =
+      this.provider && rt.project.git.mirror_issues
+        ? new IssueMirror(rt.ledger, this.provider, (s) => this.save(s), this.log)
+        : undefined;
   }
 
   /** Polls waiting PRs now instead of at their next interval (the human approved one, say). */
@@ -168,6 +175,7 @@ export class Engine {
       this.ledger.appendEvent("sprint.started", { data: { sprint: sprint.id } });
     }
     this.ledger.appendEvent("engine.started", { data: { pid: process.pid } });
+    for (const s of this.stories.values()) this.mirror?.sync(s);
 
     for (;;) {
       if (!this.stopping && !this.budgetHit) this.schedule();
@@ -197,6 +205,7 @@ export class Engine {
           : `The retro failed (${r.error}); learnings stay pending.`,
       );
     }
+    await this.mirror?.flush();
     if (done && !this.stopping && this.provider && this.project.git.promote_pr) {
       try {
         const promote = await openPromotePr(this.cloudContext(), sprint, this.sprintCost);
@@ -247,6 +256,7 @@ export class Engine {
   private to(s: Story, status: Story["status"], reason?: string): void {
     transition(this.ledger, s, status, reason);
     this.log(`${s.id} → ${status}${reason ? ` (${reason})` : ""}`);
+    this.mirror?.sync(s);
   }
 
   private note(s: Story, kind: StoryNote["kind"], text: string): void {

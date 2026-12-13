@@ -2,7 +2,9 @@
 import type { ProjectConfig } from "../../config/project.ts";
 import { git, gitTry } from "../git.ts";
 import { execCli } from "./exec.ts";
+import { GiteaProvider } from "./gitea.ts";
 import { GitHubProvider } from "./github.ts";
+import { GitLabProvider } from "./gitlab.ts";
 import type { Exec, ForgeId, GitProvider, ProbeResult } from "./types.ts";
 
 export const DEFAULT_CLI: Record<ForgeId, string> = { github: "gh", gitlab: "glab", gitea: "tea" };
@@ -19,8 +21,10 @@ export function createProvider(
   switch (id) {
     case "github":
       return new GitHubProvider(repo, exec, bin);
-    default:
-      throw new Error(`git.provider ${id} is not supported yet`);
+    case "gitlab":
+      return new GitLabProvider(repo, exec, bin);
+    case "gitea":
+      return new GiteaProvider(repo, exec, bin, cfg.git.remote);
   }
 }
 

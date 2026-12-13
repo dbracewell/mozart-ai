@@ -123,6 +123,8 @@ export const StorySchema = z.object({
   files_changed: z.array(z.string()).default([]),
   merged_sha: z.string().optional(),
   pr: StoryPrSchema.optional(),
+  /** Its mirrored issue on the forge (git.mirror_issues), and the status last written to it. */
+  issue: z.object({ number: z.number().int().positive(), url: z.string(), status: z.string() }).optional(),
   history: z
     .array(z.object({ ...Timestamped, from: z.string(), to: z.string(), reason: z.string().optional() }))
     .default([]),
