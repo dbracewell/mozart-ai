@@ -472,3 +472,22 @@ describe("OpenCode arguments and config", () => {
     expect(openCodeProviders("")).toEqual([]);
   });
 });
+
+describe("filterEnv", () => {
+  it("never passes the calling Claude Code session's variables to a run", async () => {
+    const { filterEnv } = await import("../../src/harness/process.ts");
+    const env = filterEnv(
+      {
+        PATH: "/bin",
+        CLAUDE_CODE_SESSION_ID: "s",
+        CLAUDE_CODE_MESSAGING_TOKEN: "t",
+        CLAUDE_PID: "1",
+        CLAUDE_CODE_EXECPATH: "/x",
+        CLAUDE_CODE_OAUTH_TOKEN: "tok",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
+      ["CLAUDE_"],
+    );
+    expect(Object.keys(env).sort()).toEqual(["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "PATH"]);
+  });
+});

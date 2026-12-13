@@ -20,7 +20,7 @@ export const CONTAINER_HOME = "/home/mozart";
 export const MOZART_DIR = fileURLToPath(new URL("../../", import.meta.url));
 
 /** Host variables that describe the host and would be wrong inside the container. */
-const HOST_ONLY = /^(PATH|HOME|SHELL|USER|LOGNAME|XDG_.*|DOCKER_.*)$/;
+const HOST_ONLY = /^(PATH|HOME|SHELL|USER|LOGNAME|TMPDIR|XDG_.*|DOCKER_.*)$/;
 
 export interface ContainerOptions {
   image: string;
@@ -78,7 +78,7 @@ export function containerize(
 
   const env = { ...req.env, ...o.env };
   const passed = Object.keys(filterEnv(process.env, spec.envAllowPrefixes, env)).filter(
-    (k) => !HOST_ONLY.test(k),
+    (k) => !HOST_ONLY.test(k) || (k === "TMPDIR" && !!env.TMPDIR),
   );
   const args = [
     "run",
@@ -94,6 +94,8 @@ export function containerize(
     req.cwd,
     "-e",
     `HOME=${CONTAINER_HOME}`,
+    // The host's TMPDIR is not mounted; a run's own scratch TMPDIR (req.env) is.
+    ...(env.TMPDIR ? [] : ["-e", "TMPDIR=/tmp"]),
     ...mounts,
     ...passed.sort().flatMap((k) => ["-e", k]),
     o.image,

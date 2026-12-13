@@ -110,6 +110,14 @@ describe("containerize", () => {
     });
     const names = out.spec.args.flatMap((x, i) => (out.spec.args[i - 1] === "-e" ? [x] : []));
     for (const n of names) expect(n).not.toMatch(/^(PATH|SHELL|USER|XDG_|DOCKER_)/);
+    // The run's scratch TMPDIR is passed; without one the container uses its own /tmp.
+    expect(names).toContain("TMPDIR");
+    const noTmp = containerize(
+      spec,
+      { ...req, env: {} },
+      { image: "i", network: "none", name: "n", repo, home: tempDir() },
+    );
+    expect(noTmp.spec.args).toContain("TMPDIR=/tmp");
     expect(out.spec.args).not.toContain("--user");
   });
 

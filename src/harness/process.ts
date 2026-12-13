@@ -10,6 +10,13 @@ import type { HarnessEvent, RunHandle, RunOutcome, RunRequest, RunResult, Stream
 const BASE_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"];
 const KILL_GRACE_MS = 2_000;
 
+/**
+ * Variables that describe a Claude Code session Mozart itself was started from (its id, pid, messaging
+ * socket and token), not configuration: an agent run must never inherit them.
+ */
+const CALLER_SESSION =
+  /^(CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(SESSION|CHILD|MESSAGING|STARTER)_.*|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SESSION_ID|SESSION_ATTENDED))$/;
+
 /** The child gets only base variables plus those matching the adapter's allow-list, plus req.env. */
 export function filterEnv(
   source: NodeJS.ProcessEnv,
@@ -18,7 +25,7 @@ export function filterEnv(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {
-    if (v === undefined) continue;
+    if (v === undefined || CALLER_SESSION.test(k)) continue;
     if (BASE_ENV.includes(k) || allowPrefixes.some((p) => k.startsWith(p))) out[k] = v;
   }
   return { ...out, ...extra };
