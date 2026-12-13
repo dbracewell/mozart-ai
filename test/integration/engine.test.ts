@@ -159,6 +159,31 @@ describe("engine", () => {
     expect(agents).toEqual(["engineer-1", "engineer-2", "engineer-3"]);
   });
 
+  it("keeps spreading work after a restart, from the runs in the ledger", async () => {
+    const p = await sprintProject(
+      { turns: [eng("S-001"), eng("S-002")] },
+      [{ id: "S-001" }, { id: "S-002", depends_on: ["S-001"] }],
+      OPTS,
+    );
+    // An earlier engine had engineer-1 and engineer-2 work; engineer-3 has not yet.
+    for (const [i, agent] of ["engineer-1", "engineer-2"].entries())
+      p.ledger.writeRun({
+        id: `R-00009${i}`,
+        kind: "implement",
+        role: "engineer",
+        agent,
+        harness: "fake",
+        cwd: ".",
+        started_at: new Date(Date.now() - 60_000 + i).toISOString(),
+      });
+    await run(p);
+    const agents = p.ledger
+      .runs()
+      .filter((r) => r.kind === "implement" && r.story)
+      .map((r) => r.agent);
+    expect(agents).toEqual(["engineer-3", "engineer-1"]);
+  });
+
   it("respects max_parallel_runs", async () => {
     const stories = [{ id: "S-001" }, { id: "S-002" }, { id: "S-003" }];
     const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {

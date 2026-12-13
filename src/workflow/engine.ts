@@ -89,6 +89,11 @@ export class Engine {
       this.provider && rt.project.git.mirror_issues
         ? new IssueMirror(rt.ledger, this.provider, (s) => this.save(s), this.log)
         : undefined;
+    // Earlier runs count, so a resumed engine keeps spreading work instead of starting over at agent 1.
+    for (const r of rt.ledger.runs()) {
+      const t = Date.parse(r.started_at);
+      if (t > (this.lastStarted.get(r.agent) ?? -1)) this.lastStarted.set(r.agent, t);
+    }
   }
 
   /** Polls waiting PRs now instead of at their next interval (the human approved one, say). */
