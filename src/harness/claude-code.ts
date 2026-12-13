@@ -1,0 +1,207 @@
+// Claude Code adapter: `claude -p --output-format stream-json --verbose`, prompt on stdin.
+// Stream format observed with claude 2.1.346 (see test/fixtures/transcripts/claude-code/):
+//   {type:"system",subtype:"init",session_id,...}
+//   {type:"assistant",message:{content:[{type:"text"|"tool_use",...}],usage}}
+//   {type:"user",message:{content:[{type:"tool_result",tool_use_id,is_error}]}}
+//   {type:"rate_limit_event",...}
+//   {type:"result",subtype:"success"|"error_*",is_error,result,session_id,total_cost_usd,usage,errors?}
+import { isAbsolute, relative } from "node:path";
+import { execProbe, firstVersion } from "./probe.ts";
+import { spawnRun } from "./process.ts";
+import type {
+  Capabilities,
+  HarnessAdapter,
+  HarnessEvent,
+  PermissionProfile,
+  RunHandle,
+  RunRequest,
+  StreamParser,
+  Usage,
+} from "./types.ts";
+
+const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+interface ClaudeUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+}
+
+const inputTokens = (u: ClaudeUsage): number =>
+  (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+
+export class ClaudeStreamParser implements StreamParser {
+  private readonly cwd: string;
+  private toolNames = new Map<string, string>();
+  private texts: string[] = [];
+  private final: string | undefined;
+  private session: string | undefined;
+  private running: Usage = { inputTokens: 0, outputTokens: 0 };
+  private total: Usage | undefined;
+  private error: string | undefined;
+
+  constructor(cwd: string) {
+    this.cwd = cwd;
+  }
+
+  push(line: string): HarnessEvent[] {
+    let rec: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      return [];
+    }
+    const evs: HarnessEvent[] = [];
+    if (rec.type === "system" && rec.subtype === "init" && rec.session_id) {
+      this.session = rec.session_id;
+      evs.push({ type: "session", sessionId: rec.session_id });
+    } else if (rec.type === "assistant") {
+      for (const c of rec.message?.content ?? []) {
+        if (c.type === "text" && c.text) {
+          this.texts.push(c.text);
+          evs.push({ type: "message", text: c.text });
+        } else if (c.type === "tool_use") {
+          this.toolNames.set(c.id, c.name);
+          evs.push({ type: "tool_call", tool: c.name, input: c.input });
+          const p = c.input?.file_path ?? c.input?.notebook_path;
+          if (FILE_TOOLS.has(c.name) && typeof p === "string") {
+            evs.push({ type: "file_change", path: isAbsolute(p) ? relative(this.cwd, p) : p });
+          }
+        }
+      }
+      const u: ClaudeUsage | undefined = rec.message?.usage;
+      if (u) {
+        const ev = { inputTokens: inputTokens(u), outputTokens: u.output_tokens ?? 0 };
+        this.running = {
+          inputTokens: this.running.inputTokens + ev.inputTokens,
+          outputTokens: this.running.outputTokens + ev.outputTokens,
+        };
+        evs.push({ type: "usage", ...ev });
+      }
+    } else if (rec.type === "user") {
+      for (const c of rec.message?.content ?? []) {
+        if (c.type === "tool_result") {
+          evs.push({
+            type: "tool_result",
+            tool: this.toolNames.get(c.tool_use_id) ?? "unknown",
+            ok: c.is_error !== true,
+          });
+        }
+      }
+    } else if (rec.type === "result") {
+      if (rec.session_id) this.session = rec.session_id;
+      if (typeof rec.result === "string") this.final = rec.result;
+      const u: ClaudeUsage = rec.usage ?? {};
+      this.total = {
+        inputTokens: inputTokens(u),
+        outputTokens: u.output_tokens ?? 0,
+        costUsd: typeof rec.total_cost_usd === "number" ? rec.total_cost_usd : undefined,
+      };
+      evs.push({ type: "usage", inputTokens: 0, outputTokens: 0, costUsd: this.total.costUsd });
+      if (rec.is_error) {
+        const errs: unknown[] = Array.isArray(rec.errors) ? rec.errors : [];
+        this.error = errs.length ? errs.join("; ") : String(rec.subtype ?? "error");
+      }
+    }
+    return evs;
+  }
+
+  finalText(): string {
+    return this.final ?? this.texts.join("\n");
+  }
+  sessionId(): string | undefined {
+    return this.session;
+  }
+  usage(): Usage {
+    return this.total ?? this.running;
+  }
+  reportedError(): string | undefined {
+    return this.error;
+  }
+}
+
+/** Permission profile → Claude Code flags. Write paths are also enforced after the run. */
+export function claudePermissionArgs(p: PermissionProfile): string[] {
+  if (p.name === "planner") {
+    const writes = p.writePaths.flatMap((g) => [`Write(${g})`, `Edit(${g})`]);
+    // In print mode, tools not allowed here are denied rather than prompted.
+    return ["--permission-mode", "default", "--allowedTools", "Read", "Grep", "Glob", ...writes];
+  }
+  const tools = ["Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"];
+  if (p.shell !== "none") tools.push("Bash");
+  return ["--permission-mode", "acceptEdits", "--allowedTools", ...tools];
+}
+
+export function claudeArgs(req: RunRequest): string[] {
+  const args = [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    ...claudePermissionArgs(req.permissions),
+  ];
+  if (req.model) args.push("--model", req.model);
+  if (req.systemPrompt) args.push("--append-system-prompt", req.systemPrompt);
+  if (req.resumeSessionId) args.push("--resume", req.resumeSessionId);
+  // Checked between turns only: a run can overshoot it (see docs/spikes/phase-0-report.md).
+  if (req.budgetUsd !== undefined) args.push("--max-budget-usd", String(req.budgetUsd));
+  return args;
+}
+
+/** Env vars that make Claude Code bill per token instead of using a claude.ai subscription login. */
+const API_BILLING_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/** Probe notes warning that a run would bill the API even though a subscription login exists. */
+export function apiKeyOverrideNotes(env: NodeJS.ProcessEnv, authMethod: string | undefined): string[] {
+  const set = API_BILLING_VARS.filter((k) => env[k]);
+  if (set.length === 0) return [];
+  const note = `${set.join(", ")} set: runs bill the API per token`;
+  return [authMethod === "claude.ai" ? `${note}, not your claude.ai subscription; unset to use it` : note];
+}
+
+export class ClaudeCodeAdapter implements HarnessAdapter {
+  readonly id = "claude-code";
+  private readonly bin: string;
+  constructor(bin = "claude") {
+    this.bin = bin;
+  }
+
+  async probe(): Promise<Capabilities> {
+    const v = await execProbe(this.bin, ["--version"]);
+    if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
+    const caps: Capabilities = { id: this.id, installed: true, version: firstVersion(v.stdout), notes: [] };
+    const auth = await execProbe(this.bin, ["auth", "status"]);
+    try {
+      const j = JSON.parse(auth.stdout) as { loggedIn?: boolean; authMethod?: string };
+      caps.authenticated = j.loggedIn === true;
+      if (j.authMethod) caps.notes.push(`auth: ${j.authMethod}`);
+      caps.notes.push(...apiKeyOverrideNotes(process.env, j.authMethod));
+    } catch {
+      caps.notes.push("could not read `claude auth status`");
+    }
+    return caps;
+  }
+
+  start(req: RunRequest): RunHandle {
+    return spawnRun(
+      {
+        command: this.bin,
+        args: claudeArgs(req),
+        stdin: req.prompt,
+        envAllowPrefixes: [
+          "ANTHROPIC_",
+          "CLAUDE_",
+          "AWS_",
+          "GOOGLE_",
+          "CLOUD_ML_",
+          "HTTP_PROXY",
+          "HTTPS_PROXY",
+          "NO_PROXY",
+        ],
+        parser: new ClaudeStreamParser(req.cwd),
+      },
+      req,
+    );
+  }
+}

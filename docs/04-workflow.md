@@ -1,0 +1,108 @@
+# 04 - Workflow
+
+## Overview
+
+```
+ Human ⇄ PM            PM → TM ⇄ SM              Scheduler → Engineers ∥ ...        Reviews            Merge         PM → Human
+┌─────────────┐  ✋  ┌───────────────────┐  ✋  ┌─────────────────────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────┐
+│ 1. Discover │ ───► │ 2. Design & Plan  │ ───► │ 3. Execute (parallel)   │──►│ 4. Verify    │──►│ 5. Merge │──►│ 6. Report│
+│ vision,     │      │ design, ADRs,     │      │ waves from DAG, one     │   │ test, sec,   │   │ dep order│   │ status,  │
+│ features    │      │ epics, stories,   │      │ worktree per story      │   │ code review  │   │ conflicts│   │ demo,    │
+└─────────────┘      │ deps, sprint plan │      └─────────────────────────┘   └──────────────┘   └──────────┘   │ retro    │
+                     └───────────────────┘                ▲                        │ fail                     └──────────┘
+                                                          └────────────────────────┘
+✋ = human approval gate (configurable)
+```
+
+## Phase 1 - Discover (Human ⇄ PM)
+
+1. `mozart init` creates `.mozart/` and detects an existing codebase (if any). The PM reads README/docs to seed context.
+2. `mozart chat pm` (or dashboard chat) starts the interview. The PM uses a checklist: problem, users, core jobs, must/should/could features, constraints (stack, hosting, budget, deadlines), non-goals, success criteria.
+3. The PM writes `vision.md` and `features.md` (each feature: id, description, priority, acceptance criteria, open questions).
+4. **Gate G1:** human approves the feature set (or edits and re-approves). Event `features.approved`.
+
+## Phase 2 - Design and Plan (TM ⇄ SM)
+
+1. TM reads approved features and the codebase; writes `design/architecture.md` and ADRs for key decisions; splits features into epics.
+2. **Optional gate G2:** human approves designs for high-risk features (configurable, default on for greenfield projects).
+3. SM (with TM review) writes stories for each epic. Each story must have acceptance criteria, `depends_on`, `areas`, `needs`, estimate.
+4. Mozart validates the backlog:
+   - DAG is acyclic, references resolve.
+   - Each story fits a size limit (e.g. ≤ 5 points); larger ones go back to SM to split.
+   - **Conflict analysis:** stories with overlapping `areas` and no dependency between them are flagged; SM either adds an ordering dependency or accepts the risk.
+5. Mozart computes **waves** (topological levels) and a sprint plan within capacity.
+6. **Gate G3 (light):** human sees the plan and DAG and clicks "start sprint" (can be auto).
+
+## Phase 3 - Execute
+
+Scheduler loop:
+
+```
+while sprint not done:
+  ready = stories where status == ready and all depends_on are merged (or done, per policy)
+  for story in priority_order(ready):
+     agent = free agent with matching role and capacity
+     if none or budget exceeded: break
+     create worktree from integration branch (includes merged deps)
+     launch run(agent, story)  → status in_progress
+  wait for any run event
+  on result: transition story (see state machine)
+```
+
+- **Dependency policy:** default is "start after dependency merged". An option allows "start after dependency done" by branching from the dependency's branch (stacked branches) for more parallelism at higher merge risk.
+- **Integration branch:** default `mozart/integration` (or `main` directly when configured). Merged work lands here; new worktrees branch from its tip.
+
+## Phase 4 - Verify
+
+For a story marked `needs: [tester, security, reviewer]` Mozart spawns those review runs (in parallel where independent) against the story branch.
+
+- Tester: verifies each acceptance criterion, adds tests, runs suite.
+- Security: reviews diff, runs scanners.
+- Reviewer: reviews code quality.
+- Any `fail` → story returns to `changes_requested` with findings attached; the same engineer (with prior context) gets a fix run. After `max_review_cycles` (default 2) → escalate to SM, then human.
+
+## Phase 5 - Merge
+
+- Merge queue processes verified stories in dependency order.
+- Local mode: rebase/merge onto integration branch, run the test suite on the result, fast-forward if green.
+- Cloud mode: open PR/MR, wait for CI and (optionally) human review, then merge via provider CLI.
+- Conflicts: attempt automatic rebase; if it fails, an engineer run resolves conflicts in a fresh worktree.
+- After merge: dependents become `ready`; worktree removed.
+
+## Phase 6 - Report and Retro
+
+- PM produces a status report at sprint end, at milestones, on request, or on escalation. It covers progress vs. plan, demos/what changed, risks, decisions needed, cost.
+- SM runs a retro: what failed, why, what to change (prompts, story size, dependencies). Learnings go to memory.
+- The PM proposes the next sprint scope to the human; loop to Phase 2 (or Phase 1 for new features).
+
+## Story state machine
+
+```
+draft ──► ready ──► in_progress ──► in_review ──► verified ──► merging ──► merged ──► done
+            ▲            │  │             │                       │
+            │            │  └► blocked ───┤(SM triage)            └► conflict ─► in_progress
+            │            └► failed ──► (retry ≤ N) ──► ready
+            │                          (else) ──► escalated ──► (human) ──► ready | cancelled
+            └──────────── changes_requested ◄──┘
+```
+
+## Escalation ladder
+
+1. Agent asks a question in its result → SM answers if it can (from design/memory).
+2. SM cannot → TM (technical) or PM (product).
+3. PM cannot → human, via dashboard notification and `mozart status`. The story stays `blocked`; other work continues.
+
+## Change requests mid-sprint
+
+Human tells the PM; PM writes a change request with impact (stories affected, estimate delta). Human approves; SM updates backlog; in-flight stories that are invalidated are cancelled or re-scoped.
+
+## Human touchpoints summary
+
+| Moment | Default | Can be |
+|--------|---------|--------|
+| Approve features (G1) | required | — |
+| Approve design (G2) | high-risk only | always / never |
+| Start sprint (G3) | required | auto |
+| Review PR before merge | off | on (cloud mode) |
+| Escalations | as needed | — |
+| Sprint review report | each sprint | — |

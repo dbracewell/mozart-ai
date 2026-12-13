@@ -1,0 +1,76 @@
+# Mozart default team (illustrative; schema subject to change)
+version: 1
+name: default-software-team
+
+defaults:
+  harness: claude-code
+  model: claude-sonnet-5-5
+  timeout_minutes: 30
+
+concurrency:
+  max_parallel_runs: 4
+
+permission_profiles:
+  planner:
+    write_paths: [".mozart/product/**", ".mozart/design/**", ".mozart/backlog/**", ".mozart/reports/**"]
+    shell: read_only
+    network: false
+  engineer:
+    write_paths: ["**"]            # inside its own worktree only
+    shell: [build, test, lint, package_install]
+    network: registries_only
+  reviewer:
+    write_paths: ["test/**", "tests/**", "**/*.test.*", "**/*_test.*"]
+    shell: [build, test, lint, scanners]
+    network: registries_only
+
+roles:
+  program_manager:
+    count: 1
+    model: claude-opus-5-5
+    permissions: planner
+    prompt: prompts/program-manager.md
+    talks_to_human: true
+
+  tech_manager:
+    count: 1
+    model: claude-opus-5-5
+    permissions: planner
+    prompt: prompts/tech-manager.md
+
+  scrum_master:
+    count: 1
+    permissions: planner
+    prompt: prompts/scrum-master.md
+
+  engineer:
+    count: 3
+    permissions: engineer
+    prompt: prompts/engineer.md
+    max_concurrent: 3
+    # agents can override harness/model individually:
+    agents:
+      - { name: engineer-1 }
+      - { name: engineer-2 }
+      - { name: engineer-3, harness: codex, model: gpt-5-codex }
+
+  tester:
+    count: 1
+    harness: codex                 # different harness than most engineers
+    permissions: reviewer
+    prompt: prompts/tester.md
+
+  security_engineer:
+    count: 1
+    permissions: reviewer
+    prompt: prompts/security-engineer.md
+    tools: [semgrep, gitleaks, npm-audit]   # used if installed
+
+  code_reviewer:
+    count: 0                       # enable with count: 1
+    permissions: reviewer
+    prompt: prompts/code-reviewer.md
+
+  architect:        { count: 0, permissions: planner }
+  technical_writer: { count: 0, permissions: engineer }
+  devops:           { count: 0, permissions: engineer }

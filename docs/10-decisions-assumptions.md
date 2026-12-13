@@ -1,0 +1,40 @@
+# 10 - Decisions, Assumptions and Risks
+
+## Open decisions for David
+
+| ID | Decision | Options | Recommendation | Status |
+|----|----------|---------|----------------|--------|
+| D1 | Implementation language | TypeScript (Node), Python, Go | **TypeScript**: one language for core, CLI and dashboard; good subprocess/stream handling; shared types for events | **Decided 2026-12-13: TypeScript (Node)** |
+| D2 | First harnesses | Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode, Antigravity (`agy`) | **Claude Code + Codex CLI** in Phase 1 (best headless JSON + permission controls); Gemini CLI in Phase 5 or earlier if you use it | **Decided 2026-12-12: Claude Code + agy (Antigravity CLI)** in Phase 1; Codex CLI moves to Phase 5 with Gemini CLI. Both adapters exist after Phase 0 (see [spike report](spikes/phase-0-report.md)) |
+| D3 | First cloud provider | GitHub, GitLab, Gitea | **GitHub** first (most mature CLI), then Gitea if you self-host, then GitLab | **Decided 2026-12-12: GitHub first** |
+| D4 | Commit `.mozart/` to the repo? | Commit all / commit plan only / keep outside repo | **Commit plan and memory**, gitignore SQLite and raw transcripts | **Decided 2026-12-12: commit plan and memory**; gitignore `index.sqlite` and `runs/*/transcript.jsonl` |
+| D5 | Merge target | `mozart/integration` branch vs. `main` directly | **Integration branch**; human promotes to main | **Decided 2026-12-12: `mozart/integration`**; human promotes to main |
+| D6 | Autonomy level default | Gate everything / gates G1+G3 only / auto | **G1 + G3 required**, G2 for high-risk, PR review off | **Decided 2026-12-12: G1 + G3 required**, G2 for high-risk, PR review off |
+| D7 | Shared memory approach | See 08 | **Curated files + FTS in v1**, embeddings and MCP later | Proposed |
+| D8 | Agent isolation | Worktrees only / containers per worktree | **Worktrees + harness sandbox** in v1; containers Phase 5 | Proposed |
+| D9 | Planning-role harness | Any harness in plan mode vs. direct model API | **Harness CLI** to honor "everything via CLI"; revisit if planning quality/cost suffers | Proposed |
+| D10 | Name and license | — | Keep "Mozart"; choose license (MIT/Apache-2.0) if open-sourcing | Open |
+
+## Assumptions
+
+- A1 Single human user on a single machine (macOS primary, Linux supported).
+- A2 The user already has harness CLIs installed and authenticated (subscription or API key); Mozart does not manage model credentials.
+- A3 Projects are mostly code repos where tests can run locally.
+- A4 Harness CLIs keep supporting headless mode with JSON output; adapters absorb flag changes.
+- A5 Story-sized tasks (≤ 5 points, roughly ≤ a few hundred lines changed) are the sweet spot for current harnesses.
+- A6 Parallelism is bounded by cost and machine resources more than by the DAG; default concurrency 3-4.
+- A7 "Program Manager" in the request means the product-owning role (often called Product Manager); kept the name Program Manager.
+- A8 Forgejo behaves like Gitea for `tea` operations.
+
+## Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|------|--------|-----------|
+| Harness CLI flags/output change | Adapters break | Version pinning, capability probe, contract tests, fake harness |
+| Parallel stories conflict | Merge churn, wasted runs | `areas` overlap analysis, dependency ordering, conflict sub-tasks |
+| Agents claim success falsely | Bad code merged | Independent Tester on different model, tests run by Mozart itself, acceptance criteria checks |
+| Cost runaway | Surprise bills | Per-run/story/project budgets, hard stops, cost dashboard |
+| Context bloat | Worse output, cost | Token budgets per prompt section, curated brief, retrieval |
+| Security (agents running commands) | Damage to machine/repo | Least-privilege profiles, harness sandboxes, worktree path enforcement, containers later |
+| Planning quality (bad stories) | Everything downstream suffers | Human gates G1/G3, backlog validation, retro feedback loop |
+| Subscription rate limits | Stalls in parallel runs | Detect rate-limit errors, back off, spread roles across harnesses |

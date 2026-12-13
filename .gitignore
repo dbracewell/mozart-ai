@@ -1,0 +1,6 @@
+node_modules/
+.worktrees/
+.spike-work/
+.mozart/index.sqlite
+.mozart/runs/*/transcript.jsonl
+*.log

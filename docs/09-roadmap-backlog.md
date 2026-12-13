@@ -1,0 +1,75 @@
+# 09 - Roadmap and Backlog
+
+Phases are ordered so that each one is usable on its own and de-risks the next. Sizes are rough (S ≈ days, M ≈ 1-2 weeks, L ≈ 2-4 weeks of focused work, possibly done by Mozart itself from Phase 2 on).
+
+## Phase 0 - Foundations and spikes (S-M)
+
+Goal: prove the riskiest assumptions before building the system.
+
+- Spike: drive Claude Code and Codex headless in a worktree; capture streaming JSON; parse a result block; measure reliability.
+- Spike: two engineers in parallel worktrees on a toy repo, merge in dependency order, provoke and resolve a conflict.
+- Spike: PM interview producing `features.md` the human accepts.
+- Decide D1-D6 (see 10-decisions-assumptions).
+- Repo skeleton, CI, lint, test harness, fake-harness for tests.
+
+Exit: a written spike report with go/no-go and adapter notes. **Done 2026-12-12:** see [spike report](spikes/phase-0-report.md).
+
+## Phase 1 - MVP: one human, local git, one sprint (L)
+
+Goal: idea → plan → parallel execution → merged code, locally, in the terminal.
+
+| Epic | Stories (summary) |
+|------|-------------------|
+| E1 Ledger | `.mozart/` layout; story/epic/sprint schemas; events.jsonl; SQLite index rebuild; resume after crash |
+| E2 Team config | Default team YAML; project override merge; permission profiles; validation |
+| E3 Harness adapters | Harden the Phase 0 adapters (Claude Code, agy) and fake harness: live budget stop, per-role command allow-lists, version pinning, usage capture into the ledger |
+| E4 Planning flow | `mozart chat pm`; vision/features writing; G1 approval; TM design + ADRs; SM story generation; backlog validation (DAG, size, areas overlap) |
+| E5 Scheduler & execution | Waves; concurrency limits; worktree lifecycle; run supervision (timeouts, stalls, budgets); state machine; retries |
+| E6 Verification | Tester run; Security run; review loop with max cycles |
+| E7 Local git | Integration branch; merge queue; post-merge test; conflict sub-task |
+| E8 CLI status | `mozart status`, `mozart board` (terminal), `mozart report` (PM markdown report) |
+
+Exit: Mozart builds a small sample app (e.g. a TODO API + CLI, ~10-15 stories) end to end with ≤ 3 human interventions beyond gates.
+
+## Phase 2 - Visibility (M)
+
+- E9 Dashboard: Needs-you, Board, DAG, Activity, Story detail, Costs.
+- E10 PM chat in dashboard; PM answers status questions from ledger.
+- E11 Metrics projections (throughput, lead time, first-pass rate, cost per point).
+- E12 Notifications (desktop; webhook).
+
+## Phase 3 - Cloud git (M)
+
+- E13 Provider abstraction + GitHub (`gh`).
+- E14 GitLab (`glab`).
+- E15 Gitea/Forgejo (`tea` + API fallback).
+- E16 PR/MR body generation, CI polling, optional human PR review gate, merge via CLI.
+- E17 Optional issue mirroring.
+
+## Phase 4 - Memory and quality (M)
+
+- E18 Learnings pipeline (propose → curate → retrieve); repo map.
+- E19 Retrieval index (FTS, then embeddings).
+- E20 `mozart-memory` MCP server (read-mostly).
+- E21 Retro automation and prompt tuning loop.
+
+## Phase 5 - Breadth (ongoing)
+
+- More harnesses (Codex CLI, Gemini CLI, Aider, OpenCode, ...).
+- Optional roles (Architect, Tech Writer, DevOps) and custom roles.
+- Mixed-harness A/B experiments and leaderboard per role.
+- Stacked-branch parallelism mode.
+- Remote/containerized agent execution (Docker/devcontainer per worktree) for stronger isolation.
+- Multi-project portfolio view.
+
+## First sprint proposal (after decisions)
+
+1. Repo skeleton, tooling, CI (S)
+2. Ledger schemas + event log (M)
+3. Harness adapter interface + fake harness (S)
+4. Claude Code adapter spike → production adapter (M) (the spike version was built in Phase 0)
+5. agy adapter (M) (a first version was built in Phase 0)
+6. Worktree manager (S)
+7. Minimal scheduler running two fake stories in parallel (M)
+
+Dependencies: 2 → 7; 3 → 4, 5, 7; 6 → 7. Items 1, 2, 3, 6 can start in parallel.

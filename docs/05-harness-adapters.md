@@ -1,0 +1,107 @@
+# 05 - Harness Adapters
+
+Mozart drives coding harnesses **only through their command-line interfaces**, in non-interactive (headless) mode with machine-readable output. Each harness gets an adapter implementing one interface.
+
+> CLI flags below reflect the public docs as of December 2026 and change often. Adapters must pin a tested version range and run a capability probe at startup. See [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive) and [Gemini CLI headless mode](https://geminicli.com/docs/cli/headless/).
+
+## Adapter interface
+
+```ts
+interface HarnessAdapter {
+  id: string;                                // "claude-code", "codex", ...
+  probe(): Promise<Capabilities>;            // installed? version? auth ok? features?
+  start(req: RunRequest): RunHandle;         // spawn process
+}
+
+interface RunRequest {
+  cwd: string;                 // the story worktree
+  prompt: string;              // assembled by the context broker
+  systemPrompt?: string;       // role instructions, where supported
+  model?: string;
+  permissions: PermissionProfile;  // mapped to harness flags
+  resumeSessionId?: string;    // continue an earlier session (fix runs)
+  timeoutSec: number;
+  env: Record<string,string>;  // filtered environment
+  mcpConfig?: string;          // optional MCP servers (e.g. Mozart memory server)
+}
+
+interface RunHandle {
+  events: AsyncIterable<HarnessEvent>;   // normalized stream
+  result: Promise<RunResult>;            // final normalized result
+  cancel(): Promise<void>;
+}
+
+type HarnessEvent =
+  | { type: "message"; text: string }
+  | { type: "tool_call"; tool: string; input: unknown }
+  | { type: "tool_result"; tool: string; ok: boolean }
+  | { type: "file_change"; path: string }
+  | { type: "usage"; inputTokens: number; outputTokens: number; costUsd?: number }
+  | { type: "error"; message: string };
+
+interface RunResult {
+  exitCode: number;
+  sessionId?: string;
+  finalText: string;
+  agentResult?: AgentResult;  // parsed result block (02-architecture)
+  usage: Usage;
+  durationMs: number;
+}
+```
+
+## Capabilities matrix (initial targets)
+
+| Harness | Headless invocation | Structured output | Resume | Permission control | Notes |
+|---------|--------------------|-------------------|--------|--------------------|-------|
+| **Claude Code** | `claude -p "<prompt>"` | `--output-format stream-json` / `json` | `--resume <id>` / `--continue` | `--permission-mode`, `--allowedTools`, `--disallowedTools`, settings files | `--append-system-prompt`, `--mcp-config`, `--model`; also an Agent SDK if CLI-only is relaxed later |
+| **Codex CLI** | `codex exec "<prompt>"` | `--json` (JSONL events), `--output-last-message`, `--output-schema` | `codex exec resume` | `--sandbox read-only|workspace-write|danger-full-access`, approval policy | `-m` model, `-C` dir, profiles in `config.toml` |
+| **Antigravity (`agy`)** | `agy -p "<prompt>"` | `--output-format stream-json` (`init` / `step_update` / `result` events), `--json-schema` | `--conversation <id>` | `--mode accept-edits\|auto\|plan`, `--sandbox` | `--model`, `--print-timeout`; reports tokens but no cost (subscription quota); see Phase 0 notes below |
+| **Gemini CLI** | `gemini -p "<prompt>"` | `--output-format json` / `stream-json` | session resume (version dependent) | `--approval-mode`, `--yolo`, sandbox flag | `-m` model |
+| Aider | `aider --message "<prompt>" --yes` | limited (text) | chat history file | file allow-list | Good for narrow edits; weaker structured output |
+| OpenCode / others | `opencode run` etc. | varies | varies | varies | Phase 3+ |
+
+Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both built in Phase 0: `src/harness/claude-code.ts`, `src/harness/agy.ts`). Codex CLI and Gemini CLI follow in Phase 5.
+
+## Permission profiles → flags
+
+| Profile | Meaning | Claude Code | Codex | agy |
+|---------|---------|-------------|-------|-----|
+| `planner` | read repo, write only `.mozart/<area>/` | `--permission-mode plan`-like + `--allowedTools Read,Grep,Glob,Write(.mozart/**)` | `--sandbox read-only` + write via result block (Mozart writes files) | `--mode accept-edits --sandbox` + a "no shell" note in the prompt; writes enforced by worktree diff |
+| `engineer` | edit worktree, run build/test | `--permission-mode acceptEdits` + `--allowedTools "Bash(npm test:*)"...` | `--sandbox workspace-write` | `--mode auto --sandbox` (accept-edits refuses all shell commands) |
+| `reviewer` | read, run tests/scanners, write tests | similar to engineer, narrower | `--sandbox workspace-write` | as engineer; writes enforced by worktree diff |
+
+Where a harness cannot restrict writes precisely, Mozart enforces after the fact: it diffs the worktree and rejects the run if files outside the allowed paths changed.
+
+## Prompt package (built by the context broker)
+
+1. **Role instructions** (system prompt or prepended): mission, rules, permissions, result-block contract.
+2. **Project brief** (`memory/project-brief.md`): always included, kept short (≤ 2k tokens).
+3. **Task:** story YAML, acceptance criteria, linked design and ADR excerpts.
+4. **Dependency context:** summaries of merged dependency stories (what they added, key files).
+5. **Relevant memory:** top-k learnings and decisions retrieved for this story (see 08).
+6. **Prior attempts:** for retries/fix runs, previous result and reviewer findings.
+7. **Conventions:** existing `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` in repo are respected natively by harnesses; Mozart can generate them from the project brief so every harness gets the same baseline.
+
+## Run supervision
+
+- Spawn with a filtered environment and the worktree as `cwd`.
+- Stream stdout JSON lines → normalize → append to `runs/<id>/transcript.jsonl` and publish to the event bus.
+- Timeouts: soft (ask to wrap up via resume, where supported) and hard (kill).
+- Stall detection: no events for N minutes → cancel and mark `failed: stalled`.
+- Budget: accumulate usage; kill run if story or project budget exceeded.
+- Subscription-based harnesses may not report dollar cost; track tokens and time instead and note "cost unknown".
+
+## Testing adapters
+
+- A **fake harness** (`mozart-fake-harness`) that replays recorded transcripts and makes scripted file edits, so the orchestrator can be tested without model calls.
+- Contract tests per adapter run against the real CLI behind an opt-in flag.
+
+## Phase 0 notes (observed 2026-12-12)
+
+Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-report.md). The ones that shape the adapters:
+
+- **Claude Code** `--max-budget-usd` is checked between turns, so a run can overshoot it (a $0.001 cap still spent $0.06). Mozart's own budget stop needs cost while the run is going, but Claude Code only reports cost in the final `result` record.
+- **Claude Code** denies tools outside `--allowedTools` in print mode and lists them in `permission_denials`, so the planner profile is enforced by the harness itself.
+- **agy** cannot restrict writes by path: a planner in `accept-edits` mode wrote `src/app.ts` when asked. The worktree diff check is mandatory for agy.
+- **agy** in `accept-edits` mode refuses every shell command. A refused command ends the turn with an empty response, while the run still reports `SUCCESS` and lists the refusal in `denied_actions`. The adapter tells non-shell roles not to try, and runs shell roles in `auto` mode inside `--sandbox`.
+- **agy** takes the prompt as an argument (there is no text-mode stdin), so prompt size is bounded by `ARG_MAX` (about 1 MiB on macOS).

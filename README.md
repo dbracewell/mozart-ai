@@ -1,0 +1,32 @@
+# Mozart
+
+> An orchestrator that conducts a team of AI agents through the software development lifecycle, driving existing coding harnesses (Claude Code, Codex CLI, Gemini CLI, ...) through their command lines.
+
+Status: **Phase 0 done** (December 2026): harness adapters for Claude Code and agy, fake harness, worktree merge queue, `mozart chat pm`. See the [Phase 0 spike report](docs/spikes/phase-0-report.md). Phase 1 (MVP) is next.
+
+## Documents
+
+| # | Document | What it answers |
+|---|----------|-----------------|
+| 01 | [Vision and PRD](docs/01-vision-prd.md) | Why Mozart exists, who it is for, goals, non-goals, requirements |
+| 02 | [Architecture](docs/02-architecture.md) | Components, data model, runtime, how the pieces fit |
+| 03 | [Team and roles](docs/03-team-and-roles.md) | The default team, what each role does, how teams are configured |
+| 04 | [Workflow](docs/04-workflow.md) | From idea to merged code: phases, handoffs, gates, parallelism |
+| 05 | [Harness adapters](docs/05-harness-adapters.md) | How Mozart drives AI harnesses through their CLIs |
+| 06 | [Git and providers](docs/06-git-providers.md) | Local git, worktrees, GitHub / GitLab / Gitea via CLI |
+| 07 | [Visualization and reporting](docs/07-visualization-reporting.md) | Dashboard, board, dependency graph, PM status reports |
+| 08 | [Shared memory](docs/08-shared-memory.md) | Evaluation of shared agent memory and a recommendation |
+| 09 | [Roadmap and backlog](docs/09-roadmap-backlog.md) | Phased plan and initial epics/stories for building Mozart |
+| 10 | [Decisions and assumptions](docs/10-decisions-assumptions.md) | Open decisions for David, assumptions made, risks |
+| — | [Phase 0 spike report](docs/spikes/phase-0-report.md) | What the spikes measured, go/no-go, what Phase 1 changes |
+
+Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
+
+Examples:
+
+- [examples/team.default.yaml](examples/team.default.yaml) - the default team definition
+- [examples/mozart.project.yaml](examples/mozart.project.yaml) - a per-project configuration
+
+## One-paragraph summary
+
+The human talks to a **Program Manager** agent to shape a product vision into features. The PM hands an approved feature set to the **Tech Manager**, who designs the technical approach and, with the **Scrum Master**, breaks it into user stories with acceptance criteria and explicit dependencies. Mozart turns those stories into a dependency graph and schedules every story whose dependencies are satisfied onto **Engineers** running in isolated git worktrees, each driven through a harness CLI. **Testers** and **Security Engineers** review and verify work before it merges. All state lives in a project ledger inside the repo (`.mozart/`), so the human can watch a live board and dependency graph, and the PM produces plain-language status reports. Git works fully offline and optionally syncs to GitHub, GitLab or Gitea through their official CLIs.

@@ -1,0 +1,7 @@
+node_modules/
+test/fixtures/
+.spike-work/
+docs/
+package-lock.json
+*.md
+examples/

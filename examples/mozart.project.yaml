@@ -1,0 +1,41 @@
+# .mozart/project.yaml (illustrative)
+version: 1
+project: todo-api
+team: default                    # or a path to a team file
+
+git:
+  provider: local                # local | github | gitlab | gitea
+  integration_branch: mozart/integration
+  main_branch: main
+  branch_prefix: mozart/
+  delete_merged_branches: true
+  # provider-specific
+  # github: { repo: owner/name, require_human_pr_review: false, merge_method: squash }
+  # gitea:  { login: my-gitea, repo: owner/name }
+
+workflow:
+  gates:
+    features_approval: required  # G1
+    design_approval: high_risk   # G2: always | high_risk | never
+    sprint_start: required       # G3: required | auto
+  dependency_policy: after_merge # after_merge | after_done (stacked)
+  max_story_points: 5
+  max_retries: 2
+  max_review_cycles: 2
+  test_command: npm test
+
+budget:
+  per_run_usd: 2.00
+  per_story_usd: 6.00
+  per_sprint_usd: 40.00
+  on_exceeded: pause_and_escalate
+
+memory:
+  commit_ledger: true
+  brief_max_tokens: 2000
+  learnings_auto_accept: false
+  retrieval: fts                 # fts | embeddings
+
+reporting:
+  pm_report_on: [sprint_end, milestone, escalation]
+  dashboard_port: 4173
