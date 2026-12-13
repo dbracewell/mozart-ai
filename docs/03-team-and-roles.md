@@ -16,10 +16,10 @@
 | Software Engineer | 3 | SM, Tester, Security | Code + tests on a branch, result report |
 | Tester (QA) | 1 | Engineers | Test plans, additional tests, verification verdict |
 | Security Engineer | 1 | Engineers, TM | Threat model notes, diff security review verdict |
-| Code Reviewer | 1 (optional) | Engineers | Review verdict and comments |
-| Architect | 0 (optional) | TM | Deeper designs for large systems |
-| Technical Writer | 0 (optional) | PM, Engineers | README, user and API docs |
-| DevOps / Release | 0 (optional) | TM | CI config, build scripts, release notes |
+| Code Reviewer | 0 (optional) | Engineers | Review verdict and comments |
+| Architect | 0 (optional, Phase 5) | TM | Reviews of changes to module boundaries, interfaces and the data model |
+| Tech Writer | 0 (optional, Phase 5) | PM, Engineers | Implements docs stories (user guides, READMEs); reviews user-facing docs |
+| DevOps | 0 (optional, Phase 5) | TM | Implements CI, build and container stories; reviews changes to them |
 
 Planning roles (PM, TM, SM) are singletons; delivery roles scale horizontally.
 
@@ -65,6 +65,20 @@ Planning roles (PM, TM, SM) are singletons; delivery roles scale horizontally.
 ### Code Reviewer (optional)
 - Reviews diffs for correctness, maintainability and convention adherence; pass / request changes.
 
+### Optional roles (Phase 5)
+
+Each ships with a prompt (`prompts/<role>.md`) and `count: 0`; set a count in `.mozart/team.yaml` to turn one on.
+
+- **Architect** (`auditor`): reviews a story's change against the design: module boundaries, dependencies, data model, interfaces. It changes nothing, so it reviews beside the tester. A design that looks wrong is reported to the Tech Manager, not held against the story.
+- **Tech Writer** (`writer`: `docs/**`, Markdown, READMEs): implements documentation stories from the code as it is, and reviews other stories for user-facing docs.
+- **DevOps** (`devops`: CI files, Dockerfiles and compose files, `scripts/`, `Makefile`, package files, Markdown): implements CI, build and container stories and reviews changes that affect them.
+
+**Which roles implement and review.** A story's `roles[0]` implements it (default `engineer`), and its `needs` list the reviewers.
+- A role can implement a story when its profile extends `engineer`. Any other role on the team, except the planners and full-write engineers, can review.
+- The Scrum Master's task lists both groups with each role's `description`. The backlog check refuses a story whose `roles[0]` cannot implement.
+- An implementer writes only what its profile allows: a tech writer's stray code change is reverted and the story retried. So stories for different roles keep code and docs apart.
+- The board card and the story page show an implementer other than the engineer.
+
 ## Team configuration
 
 See [examples/team.default.yaml](../examples/team.default.yaml). Key fields:
@@ -80,7 +94,30 @@ roles:
     max_concurrent: 3
 ```
 
-Override rules: project `team.yaml` merges over the built-in default; roles can be disabled (`count: 0`), added (custom role with its own prompt), or mixed across harnesses (e.g. engineer-1 on Claude Code, engineer-2 on Codex) for diversity or A/B comparison.
+Override rules: project `team.yaml` merges over the built-in default; roles can be disabled (`count: 0`), added (custom role with its own prompt), or mixed across harnesses (e.g. engineer-1 on Claude Code, engineer-3 on Codex) for diversity or A/B comparison.
+
+**Permission profiles (Phase 5).**
+- **Built-in profiles:** `planner`, `engineer`, `reviewer`, `auditor`, `writer` and `devops` (`src/harness/profiles.ts`).
+- **Defining profiles:** `permission_profiles` in `team.yaml` overrides a built-in profile or defines a new one. A new profile `extends` a built-in one or another new one (by default `engineer` if it writes, `auditor` if it does not) and can set `write_paths`, `deny_paths` and `shell`. Unknown names and cycles are errors.
+- **How adapters use them:** the adapters' flags follow the profile's built-in kind; its write paths are enforced after the run.
+
+```yaml
+permission_profiles:
+  frontend: { extends: engineer, write_paths: ["web/**", "test/web/**"] }
+  readonly: { extends: auditor, shell: read_only }
+roles:
+  engineer:
+    agents:
+      - { name: engineer-1 }
+      - { name: engineer-2 }
+      - { name: engineer-3, harness: codex }
+  tech_writer: { count: 1 }
+  design_review:                       # a custom role
+    count: 1
+    permissions: readonly
+    prompt: architect                  # a built-in prompt, or a path in the project
+    description: checks changes against the design
+```
 
 ## Mixed-harness strategy (suggested default)
 

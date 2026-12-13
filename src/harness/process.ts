@@ -69,9 +69,13 @@ export interface SpawnSpec {
   stdin?: string;
   envAllowPrefixes: string[];
   parser: StreamParser;
+  /** Called once when Mozart stops the run (timeout, stall, budget, cancel), beside the kill. */
+  onStop?: () => void;
 }
 
 export function spawnRun(spec: SpawnSpec, req: RunRequest): RunHandle {
+  // Docker isolation (container.ts) rewrites the command, the env and the stop hook.
+  if (req.wrap) ({ spec, req } = req.wrap(spec, { ...req, wrap: undefined }));
   const started = Date.now();
   const events = new EventQueue<HarnessEvent>();
   const { parser } = spec;
@@ -95,6 +99,7 @@ export function spawnRun(spec: SpawnSpec, req: RunRequest): RunHandle {
   const stop = (reason: RunOutcome): void => {
     if (stopReason || child.exitCode !== null || child.signalCode !== null) return;
     stopReason = reason;
+    spec.onStop?.();
     signalGroup("SIGTERM");
     killTimer = setTimeout(() => signalGroup("SIGKILL"), KILL_GRACE_MS);
   };

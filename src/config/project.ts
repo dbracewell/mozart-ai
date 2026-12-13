@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { z } from "zod";
 
+/** The agent image `mozart image build` builds (config/docker/Dockerfile); bump with the pinned CLIs. */
+export const DEFAULT_IMAGE = "mozart-agent:1";
+
 const Gate = z.enum(["required", "auto"]);
 
 export const ProjectConfigSchema = z.object({
@@ -107,8 +110,24 @@ export const ProjectConfigSchema = z.object({
       brief_max_tokens: z.number().int().positive().default(2000),
       learnings_auto_accept: z.boolean().default(false),
       retrieval: z.literal("fts").default("fts"),
-      /** Give Claude Code runs the mozart-memory MCP server (docs/08). */
+      /** Give Claude Code, Codex and OpenCode runs the mozart-memory MCP server (docs/08). */
       mcp: z.boolean().default(true),
+    })
+    .prefault({}),
+  /** Where agent runs execute (D8): on the host, or in a container that sees only the story's worktree. */
+  execution: z
+    .object({
+      isolation: z.enum(["none", "docker"]).default("none"),
+      /** Built with `mozart image build`. */
+      image: z.string().default(DEFAULT_IMAGE),
+      /** Harnesses that run in the container; others stay on the host (agy has no Linux CLI; OpenCode 2.x keeps
+       * its sign-in in a database Mozart cannot hand to a container). */
+      harnesses: z.array(z.string()).default(["claude-code", "codex"]),
+      /** docker run --network. */
+      network: z.string().default("bridge"),
+      /** Where the Claude Code token (`claude setup-token`) comes from: an env var, or a file. */
+      claude_token_env: z.string().default("CLAUDE_CODE_OAUTH_TOKEN"),
+      claude_token_file: z.string().optional(),
     })
     .prefault({}),
 });

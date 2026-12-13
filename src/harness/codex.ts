@@ -181,10 +181,14 @@ export function codexArgs(req: RunRequest): string[] {
   // The user's config.toml is ignored (it may name a model or service tier the sign-in cannot use);
   // the sign-in itself still comes from CODEX_HOME.
   const args = ["exec", "--json", "--ignore-user-config", "--skip-git-repo-check", "-C", req.cwd];
-  args.push("-c", 'approval_policy="never"', ...codexSandboxArgs(req.permissions));
-  const system = [req.systemPrompt, req.permissions.writePaths.length ? CODEX_GIT_NOTE : undefined]
-    .filter(Boolean)
-    .join("\n\n");
+  // In a container (Docker isolation) the container is the sandbox: Codex's own would keep .git
+  // read-only and may not work under Docker's seccomp profile. Writes are still checked after the run.
+  const sandbox = req.isolated
+    ? ["-c", 'sandbox_mode="danger-full-access"']
+    : codexSandboxArgs(req.permissions);
+  args.push("-c", 'approval_policy="never"', ...sandbox);
+  const gitNote = req.permissions.writePaths.length && !req.isolated ? CODEX_GIT_NOTE : undefined;
+  const system = [req.systemPrompt, gitNote].filter(Boolean).join("\n\n");
   if (system) args.push("-c", `developer_instructions=${toml(system)}`);
   if (req.model) args.push("-m", req.model);
   if (req.mcpConfig) args.push(...codexMcpArgs(req.mcpConfig));

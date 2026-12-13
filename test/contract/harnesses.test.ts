@@ -124,3 +124,63 @@ describe.skipIf(!enabled)("codex in a story worktree", () => {
     );
   });
 });
+
+// Docker isolation (D8): the real CLIs in the agent image. Also needs MOZART_DOCKER=1 and the image
+// (`mozart image build`); Claude Code needs CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
+describe.skipIf(!enabled || process.env.MOZART_DOCKER !== "1").each(["codex", "claude-code"])(
+  "%s in a container",
+  (id) => {
+    it.skipIf(id === "claude-code" && !process.env.CLAUDE_CODE_OAUTH_TOKEN)(
+      "edits, runs a test and commits in a story worktree",
+      async () => {
+        const { execFileSync } = await import("node:child_process");
+        const { containerize, hostUser, prepareHome, removeHome } =
+          await import("../../src/harness/container.ts");
+        const repo = tempRepo();
+        const wt = `${repo}/.worktrees/S-001`;
+        execFileSync("git", ["worktree", "add", "-q", "-b", "mozart/S-001-x", wt], { cwd: repo });
+        const home = prepareHome(id);
+        const env: Record<string, string> = {};
+        if (id === "claude-code") env.CLAUDE_CODE_OAUTH_TOKEN = process.env.CLAUDE_CODE_OAUTH_TOKEN!;
+        const path = transcript(id, "docker");
+        try {
+          const out = await runAgent(getAdapter(id), {
+            cwd: wt,
+            model: models[id],
+            permissions: PROFILES.engineer,
+            systemPrompt: RESULT_CONTRACT,
+            prompt:
+              'This is story S-001. Create hello.txt containing "hi", run `node -e "require(\'http\').createServer().listen(0,()=>console.log(\'listening\')).unref()"`, then commit hello.txt with git with the message "S-001: hello".',
+            timeoutSec: 300,
+            budgetUsd: 0.5,
+            budgetOutputTokens: 30_000,
+            isolated: true,
+            transcriptPath: path,
+            wrap: (s, r) =>
+              containerize(s, r, {
+                image: process.env.MOZART_IMAGE ?? "mozart-agent:1",
+                network: "bridge",
+                name: `contract-${id}-${Date.now()}`,
+                repo,
+                home,
+                env,
+                user: hostUser(),
+              }),
+          });
+          expect(out.result.outcome, out.result.reason ?? out.result.stderr).toBe("completed");
+          expect(
+            execFileSync("git", ["log", "-1", "--format=%s", "mozart/S-001-x"], {
+              cwd: repo,
+              encoding: "utf8",
+            }).trim(),
+          ).toBe("S-001: hello");
+          // The token never reaches the transcript.
+          if (env.CLAUDE_CODE_OAUTH_TOKEN)
+            expect(readFileSync(path, "utf8")).not.toContain(env.CLAUDE_CODE_OAUTH_TOKEN);
+        } finally {
+          removeHome(home);
+        }
+      },
+    );
+  },
+);

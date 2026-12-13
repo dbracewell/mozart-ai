@@ -205,6 +205,8 @@ export const RunRecordSchema = z.object({
   duration_ms: z.number().optional(),
   /** Files the run changed outside its permissions (reverted). */
   violations: z.array(z.string()).optional(),
+  /** Where the run executed when not on the host (execution.isolation). */
+  isolation: z.literal("docker").optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 

@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach } from "vitest";
 import type { FakeScenario } from "../../bin/mozart-fake-harness.ts";
@@ -11,8 +11,14 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+/**
+ * A temp directory, removed after the tests. MOZART_TEST_TMP moves them (the Docker tests need a path
+ * the Docker VM shares, e.g. under $HOME with Colima: MOZART_TEST_TMP=.spike-work/tmp).
+ */
 export function tempDir(prefix = "mozart-test-"): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
+  const base = process.env.MOZART_TEST_TMP ? resolve(process.env.MOZART_TEST_TMP) : tmpdir();
+  mkdirSync(base, { recursive: true });
+  const d = mkdtempSync(join(base, prefix));
   dirs.push(d);
   return d;
 }

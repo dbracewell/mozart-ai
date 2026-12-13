@@ -190,7 +190,29 @@ Mozart validates this against a schema; if missing or invalid it runs one repair
 ## Security model
 
 - Each role has a harness permission profile (e.g. engineers may edit files and run tests in their worktree; PM may only write under `.mozart/product/`).
-- Use harness-native sandboxing where available (Codex sandbox modes, Claude Code permission modes / allowed tools).
+- Use harness-native sandboxing where available (Codex sandbox modes, Claude Code permission modes / allowed tools, OpenCode permissions), and optionally a container per run (Execution, below).
 - Network access for agents off by default except package registries (configurable).
 - Secrets come from the environment of the orchestrator, never written into prompts or ledger; transcripts are scrubbed for known secret patterns.
 - Security Engineer role reviews diffs for vulnerabilities, but is a gate, not a guarantee.
+
+## Execution: Docker isolation (Phase 5, D8)
+
+By default agent runs execute on the host, confined by each harness's own permissions and the write check after the run. With `execution.isolation: docker` in `project.yaml`, runs of the harnesses in `execution.harnesses` (default Claude Code and Codex) execute in a container per run (`src/harness/container.ts`):
+
+- **Image.** `mozart image build` builds `execution.image` (default `mozart-agent:1`) from `config/docker/Dockerfile`: Node 26, git, ripgrep and the harness CLIs pinned to the versions the adapters were tested with. Nothing secret is in it.
+- **What the container sees.** `docker run --rm -i --init --name mozart-<run>`, as the host user, with these mounts at their host paths, so every path in prompts, MCP configs and transcripts means the same inside and out:
+  - the story's worktree;
+  - the repository's `.git`, where a worktree's commits land;
+  - the run directory (transcript, MCP config, scratch `TMPDIR`);
+  - `.mozart/` read-only, for the memory MCP server;
+  - Mozart's own directory read-only;
+  - a per-run home at `/home/mozart`.
+- **Sign-in.**
+  - **Claude Code:** a long-lived token from `claude setup-token`, read at run time from `$CLAUDE_CODE_OAUTH_TOKEN` (`execution.claude_token_env`) or `execution.claude_token_file`. It is passed as an environment variable by name (`-e NAME`; the value goes only into the docker client's environment) and is never written to the ledger, the image or argv.
+  - **Codex:** a copy of `~/.codex/auth.json` in the per-run home (`~/.cache/mozart/homes/run-*`, mode 0700), which lives outside the ledger and is deleted after the run. It is under `$HOME` because Docker VMs such as Colima share only `$HOME` with containers.
+  - **Elsewhere:** the host's git identity is passed to the container.
+- **Harness sandboxes.** Codex runs with `danger-full-access` in a container: the container is the sandbox, and Codex's own would keep `.git` read-only.
+- **What stays on the host.** agy has no Linux CLI, and OpenCode 2.x keeps its sign-in in a database, so both stay on the host. The write check, the tests Mozart runs and the merge queue also run on the host.
+- **Stopping.** Stopping a run (timeout, stall, budget, cancel) also runs `docker rm -f mozart-<run>`, because killing the docker client does not stop the container.
+- **Failures.** A run that should be isolated but cannot be (no daemon, no image, no token) is refused with the reason (`docker isolation: …`) and never moved to the host. The run record has `isolation: docker`.
+- **Checking readiness.** `mozart probe` shows whether Docker is ready: the daemon, the image and the token (presence only).

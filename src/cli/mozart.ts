@@ -24,7 +24,9 @@ import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/hu
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
-import { loadProjectConfig } from "../config/project.ts";
+import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
+import { claudeToken, dockerStatus } from "../harness/container.ts";
+import { fileURLToPath } from "node:url";
 import { checkRemote } from "../git/providers/index.ts";
 import { builtinProfile } from "../harness/profiles.ts";
 import { getAdapter, probeAll } from "../harness/registry.ts";
@@ -103,12 +105,63 @@ program
   .command("probe")
   .description("check which harness CLIs are installed and authenticated")
   .option("--json", "print JSON")
-  .action(async (opts: { json?: boolean }) => {
+  .option("--cwd <dir>", "project directory (for the Docker isolation check)", ".")
+  .action(async (opts: { json?: boolean; cwd: string }) => {
     const caps = await probeAll();
-    if (opts.json) return console.log(JSON.stringify(caps, null, 2));
+    const docker = await dockerProbe(resolve(opts.cwd));
+    if (opts.json) return console.log(JSON.stringify({ harnesses: caps, docker }, null, 2));
     for (const c of caps) {
       const state = !c.installed ? "not installed" : c.authenticated ? "ready" : "not authenticated";
       console.log(`${c.id.padEnd(12)} ${state.padEnd(18)} ${c.version ?? ""}  ${c.notes.join("; ")}`);
+    }
+    console.log(
+      `${"docker".padEnd(12)} ${(docker.ok ? "ready" : "not ready").padEnd(18)} ${docker.notes.join("; ")}`,
+    );
+  });
+
+/** Docker isolation readiness: daemon, image, Claude token (presence only, never its value). */
+async function dockerProbe(repo: string): Promise<{ ok: boolean; isolation: string; notes: string[] }> {
+  let ex = parseProjectConfig({ project: "x" }).execution;
+  try {
+    ex = loadProjectConfig(repo).execution;
+  } catch {
+    // not a Mozart project: defaults
+  }
+  const st = await dockerStatus(ex.image);
+  const notes = [`isolation: ${ex.isolation}`, st.ok ? `daemon ${st.server}, image ${ex.image}` : st.reason!];
+  const tokenNeeded = ex.harnesses.includes("claude-code");
+  if (tokenNeeded)
+    notes.push(
+      claudeToken(ex)
+        ? "Claude token found"
+        : `no Claude token ($${ex.claude_token_env}${ex.claude_token_file ? ` or ${ex.claude_token_file}` : ""}): run \`claude setup-token\``,
+    );
+  return { ok: st.ok && (!tokenNeeded || !!claudeToken(ex)), isolation: ex.isolation, notes };
+}
+
+program
+  .command("image")
+  .description("the agent image for Docker isolation")
+  .command("build")
+  .description("build the agent image (config/docker/Dockerfile) with the pinned harness CLIs")
+  .option("--cwd <dir>", "project directory (its execution.image is the tag)", ".")
+  .option("--tag <image>", "image tag (default: execution.image)")
+  .action(async (o: { cwd: string; tag?: string }) => {
+    let tag = o.tag;
+    if (!tag)
+      try {
+        tag = loadProjectConfig(resolve(o.cwd)).execution.image;
+      } catch {
+        tag = DEFAULT_IMAGE;
+      }
+    const dir = fileURLToPath(new URL("../../config/docker/", import.meta.url));
+    console.log(`Building ${tag} from ${dir}Dockerfile ...`);
+    const code = await new Promise<number | null>((done) =>
+      spawn("docker", ["build", "-t", tag, dir], { stdio: "inherit" }).on("close", done),
+    );
+    if (code !== 0) {
+      console.error(`docker build failed (exit ${code})`);
+      process.exitCode = 1;
     }
   });
 

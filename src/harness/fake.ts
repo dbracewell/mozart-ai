@@ -90,7 +90,7 @@ export class FakeAdapter implements HarnessAdapter {
     const prompt = req.systemPrompt ? `${req.systemPrompt}\n\n${req.prompt}` : req.prompt;
     return spawnRun(
       {
-        command: process.execPath,
+        command: req.isolated ? "node" : process.execPath,
         args,
         stdin: prompt,
         envAllowPrefixes: ["GIT_"],

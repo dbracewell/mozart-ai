@@ -54,22 +54,24 @@ interface RunResult {
 | Harness | Headless invocation | Structured output | Resume | Permission control | Notes |
 |---------|--------------------|-------------------|--------|--------------------|-------|
 | **Claude Code** | `claude -p "<prompt>"` | `--output-format stream-json` / `json` | `--resume <id>` / `--continue` | `--permission-mode`, `--allowedTools`, `--disallowedTools`, settings files | `--append-system-prompt`, `--mcp-config`, `--model`; also an Agent SDK if CLI-only is relaxed later |
-| **Codex CLI** | `codex exec "<prompt>"` | `--json` (JSONL events), `--output-last-message`, `--output-schema` | `codex exec resume` | `--sandbox read-only|workspace-write|danger-full-access`, approval policy | `-m` model, `-C` dir, profiles in `config.toml` |
+| **Codex CLI** (Phase 5) | `codex exec --json --ignore-user-config -` (prompt on stdin) | `--json`: `thread.started`, `turn.*`, `item.started/completed` (`agent_message`, `command_execution`, `file_change`, `mcp_tool_call`) | `codex exec resume <thread id> -` | `-c sandbox_mode=read-only\|workspace-write\|danger-full-access`, `-c approval_policy="never"` | `-m` model, system prompt as `-c developer_instructions=…`, MCP servers as `-c mcp_servers.<name>.…`; tokens, no cost (ChatGPT sign-in); see Phase 5 notes |
 | **Antigravity (`agy`)** | `agy -p "<prompt>"` | `--output-format stream-json` (`init` / `step_update` / `result` events), `--json-schema` | `--conversation <id>` | `--mode accept-edits\|auto\|plan`, `--sandbox` | `--model`, `--print-timeout`; reports tokens but no cost (subscription quota); see Phase 0 notes below |
 | **Gemini CLI** | `gemini -p "<prompt>"` | `--output-format json` / `stream-json` | session resume (version dependent) | `--approval-mode`, `--yolo`, sandbox flag | `-m` model |
 | Aider | `aider --message "<prompt>" --yes` | limited (text) | chat history file | file allow-list | Good for narrow edits; weaker structured output |
-| OpenCode / others | `opencode run` etc. | varies | varies | varies | Phase 3+ |
+| **OpenCode** (Phase 5) | `opencode run --standalone --format json` (prompt on stdin) | `step_start`, `text`, `tool_use`, `step_finish` (tokens, cost), `error` | `--session <id>` | `permission.edit` allow/deny, `permission.bash` glob rules, in a per-run config (`OPENCODE_CONFIG_CONTENT`) | `--model provider/model` (e.g. `github-copilot/claude-sonnet-5.5`); system prompt as an `instructions` file; MCP as `mcp.<name>`; see Phase 5 notes |
 
-Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both built in Phase 0: `src/harness/claude-code.ts`, `src/harness/agy.ts`). Codex CLI and Gemini CLI follow in Phase 5.
+Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both built in Phase 0: `src/harness/claude-code.ts`, `src/harness/agy.ts`). Phase 5 added **Codex CLI** (`src/harness/codex.ts`) and **OpenCode** (`src/harness/opencode.ts`); Gemini CLI and Aider are still open.
 
 ## Permission profiles → flags
 
-| Profile | Meaning | Claude Code | Codex | agy |
-|---------|---------|-------------|-------|-----|
-| `planner` | read repo, write only `.mozart/<area>/` | `--permission-mode plan`-like + `--allowedTools Read,Grep,Glob,Write(.mozart/**)` | `--sandbox read-only` + write via result block (Mozart writes files) | `--mode accept-edits --sandbox` + a "no shell" note in the prompt; writes enforced by worktree diff |
-| `engineer` | edit worktree, run build/test | `--permission-mode acceptEdits` + `--allowedTools "Bash(npm test:*)"...` | `--sandbox workspace-write` | `--mode auto --sandbox` (accept-edits refuses all shell commands) |
-| `reviewer` | read, run tests/scanners, write tests | similar to engineer, narrower | `--sandbox workspace-write` | as engineer; writes enforced by worktree diff |
-| `auditor` (Phase 3) | read, run tests/scanners, write nothing; works in its own detached copy of the story's worktree, so it can run beside the tester | Read/Grep/Glob + the Bash allow-list, mode `default` (no file tools) | `--sandbox read-only` | as engineer; any write is a violation |
+| Profile | Meaning | Claude Code | Codex | OpenCode | agy |
+|---------|---------|-------------|-------|----------|-----|
+| `planner` | read repo, write only `.mozart/<area>/` | `--permission-mode default` + `--allowedTools Read,Grep,Glob,Edit(//<cwd>/.mozart/…)` | `workspace-write`; writes enforced by worktree diff | edits allowed, bash limited to read-only git and safe tools; writes enforced by diff | `--mode accept-edits --sandbox` + a "no shell" note in the prompt; writes enforced by worktree diff |
+| `engineer` | edit worktree, run build/test | `--permission-mode acceptEdits` + `--allowedTools "Bash(npm test:*)"...` | `workspace-write` with `network_access=true` (loopback listeners); `.git` stays read-only, so Mozart commits | edits allowed; bash all, or the allowed commands + git + safe tools | `--mode auto --sandbox` (accept-edits refuses all shell commands) |
+| `reviewer` | read, run tests/scanners, write tests | similar to engineer, narrower | as engineer; writes enforced by diff | as engineer; writes enforced by diff | as engineer; writes enforced by worktree diff |
+| `auditor` (Phase 3) | read, run tests/scanners, write nothing; works in its own detached copy of the story's worktree, so it can run beside the tester | Read/Grep/Glob + the Bash allow-list, mode `default` (no file tools) | `read-only` | edits denied | as engineer; any write is a violation |
+
+Profiles defined in `team.yaml` (Phase 5, doc 03) extend one of these four kinds (`PermissionProfile.base`); the adapters map the kind to flags, and the profile's own write paths are enforced after the run. The built-in `writer` and `devops` profiles extend `engineer`.
 
 Where a harness cannot restrict writes precisely, Mozart enforces after the fact: it diffs the worktree and rejects the run if files outside the allowed paths changed.
 
@@ -130,6 +132,25 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
 - **MCP for Claude Code runs.** Claude Code 2.1.346 takes `--mcp-config <file>` and `--strict-mcp-config` in print mode; with the second, only the servers in that file load, so the user's own MCP servers stay out of agent runs. Tools are named `mcp__<server>__<tool>`, and `--allowedTools mcp__mozart-memory` allows all of a server's tools. Mozart writes `runs/<id>/mcp.json` per run (the server gets `MOZART_RUN_ID` in its env) and sets `RunRequest.mcpConfig`. The server answers the protocol version the client sends.
 - **agy has only a global MCP config** (`agy mcp`), with no per-run flag, so agy runs get no MCP server and keep the assembled context.
 - **Engineers' git commands** now include `git rm` and `git mv` (`GIT_COMMANDS`). Without them a story that only deletes files stopped to ask for permission. The write check diffs with `--no-renames`, so a rename is seen as its delete and its add.
+
+## Phase 5 notes (observed 2026-12-13)
+
+- **Codex CLI 0.167.2** (`codex exec --json`, ChatGPT sign-in). Transcripts: `test/fixtures/transcripts/codex/`.
+  - **`--ignore-user-config` is needed.** The user's `~/.codex/config.toml` can name a model or service tier the sign-in cannot use, which fails every run ("not supported when using Codex with a ChatGPT account"). The sign-in itself still comes from `CODEX_HOME`.
+  - **`resume` rejects `-s`**, so the sandbox always goes in `-c sandbox_mode="…"`.
+  - **The `workspace-write` sandbox refuses loopback listeners** (`EPERM`) unless `-c sandbox_workspace_write.network_access=true`. Mozart sets it for profiles with `build_test` shell, so tests that start a local server run on Codex (unlike agy).
+  - **The sandbox keeps every `.git` directory read-only**, even with the repository's git directory in `writable_roots`: `git add` fails on `index.lock`. Codex agents are told not to commit (`CODEX_GIT_NOTE`), and the engine commits what an implement run leaves, as it always has. In a container (Docker isolation) Codex runs with `danger-full-access` and commits itself.
+  - **MCP tool calls need approval**, and `approval_policy="never"` turns that into a refusal ("MCP tool call requires approval"). `-c mcp_servers.<name>.default_tools_approval_mode="approve"` approves a server's tools; Mozart sets it for its own memory server.
+  - `developer_instructions` works as the system prompt; the warning item ("Model metadata … not found") is an `item` of type `error` and is not a failure; a failed turn is `error` + `turn.failed`.
+- **OpenCode 2.5.1** (GitHub Copilot sign-in). Transcripts: `test/fixtures/transcripts/opencode/`.
+  - **Per-run config through `OPENCODE_CONFIG_CONTENT`**, merged over the user's own config (`~/.opencode/opencode.json` in 2.x, which may set a default model and a global `AGENTS.md`; `--model` overrides the model). Permissions, the instructions file and MCP servers all go there.
+  - **`--standalone`** runs without the shared background service, so parallel runs do not share state. The prompt is read from stdin.
+  - **Bash permissions are glob rules where the last match wins**, so the catch-all `"*": "deny"` comes first. Refused calls come back as failed `tool_use` parts ("Permission denied: shell").
+  - **There are no path rules for edits**, so writes are enforced after the run. In the contract test the planner wrote `src/app.ts` and Mozart reverted it.
+  - **The system prompt goes in an `instructions` file** (written next to the run's transcript), which OpenCode appends to its own. The test instruction was followed.
+  - **MCP tools are reached through OpenCode's `execute` code tool**, not as tools of their own. The memory server works.
+  - **Cost is reported per step.** With Copilot it is a list price, not a bill, so the probe reports the cost basis as notional when the only providers are subscriptions.
+  - **OpenCode keeps its sign-ins in a database** (`~/.local/share/opencode/opencode.db`) or the keychain, not in a file Mozart could copy into a container. So OpenCode runs stay on the host under Docker isolation.
 
 ## Phase 2 notes (observed 2026-12-13)
 

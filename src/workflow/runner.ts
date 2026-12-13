@@ -14,6 +14,18 @@ import type { HarnessAdapter, HarnessEvent } from "../harness/types.ts";
 import { MOZART_OWNED, type Ledger } from "../ledger/ledger.ts";
 import type { RunKind, RunRecord } from "../ledger/schemas.ts";
 import { systemPromptFrom } from "../roles.ts";
+import {
+  claudeToken,
+  containerize,
+  dockerStatus,
+  hostUser,
+  prepareHome,
+  removeHome,
+  type DockerStatus,
+} from "../harness/container.ts";
+import { gitTry } from "../git/git.ts";
+import type { RunRequest } from "../harness/types.ts";
+import { randomBytes } from "node:crypto";
 
 export type CostBasis = "billed" | "notional" | "unknown";
 
@@ -97,32 +109,41 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   const tmp = join(dir, "tmp");
   mkdirSync(tmp, { recursive: true });
   const activity = new ActivityLog(join(dir, "activity.jsonl"));
-  const mcpConfig = memoryServerConfig(rt, spec, dir, id);
+  const adapter = rt.adapterFor(spec.agent.harness);
+  const iso = await isolation(rt, adapter.id, id);
+  if (iso) record.isolation = "docker";
+  const mcpConfig = memoryServerConfig(rt, spec, dir, id, !!iso);
   const notes = notesFor(ledger, spec.agent.role);
-  const out = await runAgent(
-    rt.adapterFor(spec.agent.harness),
-    {
-      cwd: spec.cwd,
-      prompt: spec.prompt,
-      systemPrompt: composeSystemPrompt(spec.agent.prompt, notes, !!mcpConfig),
-      mcpConfig,
-      model: spec.agent.model,
-      permissions: spec.agent.profile,
-      resumeSessionId: spec.resumeSessionId,
-      timeoutSec: spec.agent.timeoutSec,
-      stallSec: spec.agent.stallSec,
-      ...budgets(rt, spec),
-      allowedCommands: spec.allowedCommands,
-      enforceWrites: { ignore: MOZART_OWNED },
-      transcriptPath: join(dir, "transcript.jsonl"),
-      env: { TMPDIR: tmp },
-    },
-    (ev) => {
-      activity.push(ev);
-      rt.onEvent?.(record, ev);
-    },
-    rt.signal,
-  ).finally(() => {
+  const started =
+    iso && "error" in iso
+      ? Promise.resolve(refused(iso.error))
+      : runAgent(
+          adapter,
+          {
+            cwd: spec.cwd,
+            prompt: spec.prompt,
+            systemPrompt: composeSystemPrompt(spec.agent.prompt, notes, !!mcpConfig),
+            mcpConfig,
+            model: spec.agent.model,
+            permissions: spec.agent.profile,
+            resumeSessionId: spec.resumeSessionId,
+            timeoutSec: spec.agent.timeoutSec,
+            stallSec: spec.agent.stallSec,
+            ...budgets(rt, spec),
+            allowedCommands: spec.allowedCommands,
+            enforceWrites: { ignore: MOZART_OWNED },
+            transcriptPath: join(dir, "transcript.jsonl"),
+            env: { TMPDIR: tmp },
+            ...(iso && "wrap" in iso ? { isolated: true, wrap: iso.wrap } : {}),
+          },
+          (ev) => {
+            activity.push(ev);
+            rt.onEvent?.(record, ev);
+          },
+          rt.signal,
+        );
+  const out = await started.finally(() => {
+    if (iso && "home" in iso) removeHome(iso.home);
     activity.close();
     rmSync(tmp, { recursive: true, force: true });
   });
@@ -188,16 +209,96 @@ export function composeSystemPrompt(promptPath: string, notes: RoleNotes, mcp: b
   return [systemPromptFrom(promptPath), notes.text, mcp ? MCP_ADVICE : ""].filter(Boolean).join("\n\n");
 }
 
+type Isolation = { wrap: NonNullable<RunRequest["wrap"]>; home: string } | { error: string };
+
+let dockerCache: { image: string; at: number; status: DockerStatus } | undefined;
+
+/** The daemon and image check, cached for a minute so a sprint does not ask before every run. */
+async function cachedDockerStatus(image: string): Promise<DockerStatus> {
+  if (dockerCache?.image === image && Date.now() - dockerCache.at < 60_000) return dockerCache.status;
+  const status = await dockerStatus(image);
+  dockerCache = { image, at: Date.now(), status };
+  return status;
+}
+
+/**
+ * Docker isolation for this run (execution.isolation), or undefined to run on the host. A run that
+ * should be isolated but cannot be is refused, never moved to the host.
+ */
+async function isolation(rt: Runtime, harness: string, runId: string): Promise<Isolation | undefined> {
+  const ex = rt.project.execution;
+  if (ex.isolation !== "docker" || !ex.harnesses.includes(harness)) return undefined;
+  const status = await cachedDockerStatus(ex.image);
+  if (!status.ok) return { error: `docker isolation: ${status.reason}` };
+  const env: Record<string, string> = {};
+  if (harness === "claude-code") {
+    const token = claudeToken(ex);
+    if (!token)
+      return {
+        error: `docker isolation: no Claude Code token. Run \`claude setup-token\` and put the token in $${ex.claude_token_env} or in execution.claude_token_file`,
+      };
+    env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  }
+  // The host's git identity, so an agent's commits look the same in a container.
+  for (const [key, vars] of [
+    ["user.name", ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"]],
+    ["user.email", ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]],
+  ] as const) {
+    const v = (await gitTry(rt.ledger.repo, ["config", key])).stdout.trim();
+    if (v) for (const k of vars) env[k] = v;
+  }
+  const home = prepareHome(harness);
+  const name = `${runId.toLowerCase()}-${randomBytes(3).toString("hex")}`;
+  return {
+    home,
+    wrap: (spec, req) =>
+      containerize(spec, req, {
+        image: ex.image,
+        network: ex.network,
+        name,
+        repo: rt.ledger.repo,
+        home,
+        env,
+        user: hostUser(),
+      }),
+  };
+}
+
+/** The outcome of a run Mozart refused to start. */
+function refused(reason: string): AgentRunOutcome {
+  return {
+    result: {
+      outcome: "failed",
+      exitCode: null,
+      finalText: "",
+      usage: { inputTokens: 0, outputTokens: 0 },
+      durationMs: 0,
+      stderr: "",
+      reason,
+    },
+    repaired: false,
+    usage: { inputTokens: 0, outputTokens: 0 },
+    durationMs: 0,
+  };
+}
+
 /** Harnesses that take a per-run MCP config (agy has only a global one). */
 export const MCP_HARNESSES = ["claude-code", "codex", "opencode"];
 
 /** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
-function memoryServerConfig(rt: Runtime, spec: RoleRun, dir: string, runId: string): string | undefined {
+function memoryServerConfig(
+  rt: Runtime,
+  spec: RoleRun,
+  dir: string,
+  runId: string,
+  isolated: boolean,
+): string | undefined {
   if (!rt.project.memory.mcp || !MCP_HARNESSES.includes(rt.adapterFor(spec.agent.harness).id))
     return undefined;
   const path = join(dir, "mcp.json");
   const server = {
-    command: process.execPath,
+    // In a container the host's node path does not exist; the image's node is on PATH.
+    command: isolated ? "node" : process.execPath,
     args: ["--no-warnings", MEMORY_SERVER_BIN, "--repo", rt.ledger.repo],
     env: { MOZART_RUN_ID: runId },
   };

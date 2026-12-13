@@ -1,5 +1,6 @@
 // Harness adapter contract (docs/05-harness-adapters.md).
 import type { AgentResult } from "../result/schema.ts";
+import type { SpawnSpec } from "./process.ts";
 
 /** The four kinds of profile adapters map to harness flags; every profile extends one of them. */
 export type ProfileName = "planner" | "engineer" | "reviewer" | "auditor";
@@ -56,6 +57,10 @@ export interface RunRequest {
   mcpConfig?: string;
   /** If set, every raw stdout line is appended here. */
   transcriptPath?: string;
+  /** Set when the run executes in a container (Docker isolation): the adapter may relax its own sandbox. */
+  isolated?: boolean;
+  /** Rewrites the spawn (Docker isolation); applied by spawnRun before it starts the process. */
+  wrap?: (spec: SpawnSpec, req: RunRequest) => { spec: SpawnSpec; req: RunRequest };
 }
 
 export type HarnessEvent =
