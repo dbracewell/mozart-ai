@@ -23,6 +23,22 @@ export const AgentResultSchema = z.object({
   findings: z.array(z.string()).default([]),
   /** Scrum Master triage: the answer to a blocked story's questions. */
   answer: z.string().optional(),
+  /** Scrum Master triage: why only the human can answer. */
+  escalate: z.enum(["product", "permission", "other"]).optional(),
+  /** Commands the agent needed and was not allowed to run. */
+  permission_requests: z.array(z.string()).default([]),
+  /** Scrum Master retro: what to do with each pending learning. */
+  decisions: z
+    .array(
+      z.object({
+        id: z.string(),
+        decision: z.enum(["accept", "reject"]),
+        /** A reworded or merged text, for accepted learnings. */
+        text: z.string().optional(),
+        reason: z.string().optional(),
+      }),
+    )
+    .default([]),
 });
 
 export type AgentResult = z.infer<typeof AgentResultSchema>;
@@ -38,5 +54,6 @@ containing exactly one JSON object with these fields:
 - "questions": open questions for the team (may be empty)
 - "learnings": short facts about this repo worth remembering (may be empty)
 - "follow_ups": [{"title": string, "reason": string}] (may be empty)
-Your role instructions may ask for extra fields ("verdict", "findings", "answer"); include them when they do.
+- "permission_requests": commands you needed but were not allowed to run (may be empty)
+Your role instructions may ask for extra fields ("verdict", "findings", "answer", "escalate", "decisions"); include them when they do.
 Alternatively write the same object to .mozart-result.json in the working directory.`;

@@ -40,7 +40,13 @@ export interface Metrics {
   byRole: Aggregate[];
   byHarness: Aggregate[];
   byStory: { id: string; costUsd: number; runs: number }[];
-  cost: { totalUsd: number; basis: "billed" | "notional" | "mixed" | "none"; runsWithoutCost: number };
+  cost: {
+    totalUsd: number;
+    basis: "billed" | "notional" | "mixed" | "none";
+    runsWithoutCost: number;
+    /** Harnesses whose runs reported no cost (e.g. agy on a subscription). */
+    uncostedHarnesses: string[];
+  };
   /** Most agent runs that overlapped, vs. the widest wave of the plan. */
   parallelism: { achieved: number; possible: number };
   interventions: number;
@@ -86,6 +92,7 @@ export function computeMetrics(ledger: Ledger): Metrics {
   let byHarness: Aggregate[];
   let byStory: Metrics["byStory"];
   let costRows: { basis: string | null; n: number; cost: number | null }[];
+  let uncosted: { harness: string }[];
   try {
     const agg = (col: "role" | "harness") =>
       idx.query<Aggregate>(
@@ -103,6 +110,9 @@ export function computeMetrics(ledger: Ledger): Metrics {
     );
     costRows = idx.query(
       "SELECT cost_basis AS basis, count(*) AS n, sum(cost_usd) AS cost FROM runs GROUP BY cost_basis",
+    );
+    uncosted = idx.query(
+      "SELECT DISTINCT harness FROM runs WHERE cost_basis = 'unknown' OR cost_basis IS NULL ORDER BY harness",
     );
   } finally {
     idx.close();
@@ -157,6 +167,7 @@ export function computeMetrics(ledger: Ledger): Metrics {
       runsWithoutCost: costRows
         .filter((r) => r.basis === "unknown" || r.basis === null)
         .reduce((n, r) => n + r.n, 0),
+      uncostedHarnesses: uncosted.map((u) => (u.harness.startsWith("fake:") ? "fake" : u.harness)),
     },
     parallelism: {
       achieved: maxOverlap(intervals),
@@ -187,7 +198,10 @@ export function fmtCost(m: Metrics): string {
       : m.cost.basis === "mixed"
         ? " (billed + notional)"
         : "";
-  const unknown = m.cost.runsWithoutCost ? `; ${m.cost.runsWithoutCost} run(s) without cost` : "";
+  const h = m.cost.uncostedHarnesses;
+  const unknown = m.cost.runsWithoutCost
+    ? `; excludes ${m.cost.runsWithoutCost} ${h.length ? `${h.join("/")} ` : ""}run(s), which report no cost`
+    : "";
   return `$${m.cost.totalUsd.toFixed(2)}${label}${unknown}`;
 }
 

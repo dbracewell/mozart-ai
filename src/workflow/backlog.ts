@@ -157,6 +157,21 @@ export function planSprint(ledger: Ledger, check: BacklogCheck): Sprint {
   return sprint;
 }
 
+/** The sprint's critical path; dependencies outside the sprint (already merged) are ignored. */
+export function sprintCriticalPath(stories: Story[], sprint: Sprint): { path: string[]; points: number } {
+  const inSprint = new Set(sprint.stories);
+  const g = analyzeGraph(
+    stories
+      .filter((s) => inSprint.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        estimate: s.estimate,
+        depends_on: s.depends_on.filter((d) => inSprint.has(d)),
+      })),
+  );
+  return { path: g.criticalPath, points: g.criticalPoints };
+}
+
 /** A text view of the plan: waves, dependencies, accepted overlap risks. */
 export function renderPlan(
   stories: Story[],
@@ -179,6 +194,16 @@ export function renderPlan(
       lines.push(`  ${s.id} (${s.estimate}p, ${s.status}) ${s.title}${deps}${needs}`);
     }
   });
+  if (sprint?.stories.length) {
+    const cp = sprintCriticalPath(stories, sprint);
+    if (cp.path.length)
+      lines.push(
+        `\nCritical path (${cp.points} of ${sprint.points} points): ${cp.path.join(" → ")}` +
+          (cp.points / Math.max(1, sprint.points) > 0.6
+            ? "\n  Most of the sprint is one chain: splitting along interfaces would let more run in parallel."
+            : ""),
+      );
+  }
   if (acceptedRisks.length) {
     lines.push("\nAccepted overlap risks (no dependency):");
     for (const r of acceptedRisks) lines.push(`  ${r.a} ~ ${r.b}: ${r.areas.join(", ")}`);

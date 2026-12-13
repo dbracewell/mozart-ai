@@ -2,10 +2,12 @@
 // Each is recorded as a `human.intervention` event (the Phase 1 exit criterion counts them).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { ProjectConfig } from "../config/project.ts";
+import { readFileSync } from "node:fs";
+import { parseDocument } from "yaml";
+import { projectConfigPath, type ProjectConfig } from "../config/project.ts";
 import { gitTry } from "../git/git.ts";
 import { removeWorktree } from "../git/worktree.ts";
-import type { Ledger } from "../ledger/ledger.ts";
+import { atomicWrite, type Ledger } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
 import { TERMINAL, transition } from "./story-machine.ts";
 
@@ -25,6 +27,42 @@ function record(ledger: Ledger, kind: string, story: string, data: Record<string
   ledger.appendEvent("human.intervention", { story, data: { kind, ...data } });
 }
 
+function clearEscalation(s: Story): void {
+  s.questions = [];
+  s.awaiting_human = false;
+  s.escalation = undefined;
+  s.permission_requests = [];
+}
+
+/**
+ * Allows commands a blocked engineer asked for: adds them to `commands.allow` in project.yaml
+ * (keeping the file's comments) and in `project`, so a running `mozart serve` uses them, then
+ * sends the story back to ready. `commands` defaults to what the engineer requested.
+ */
+export function allowStory(ledger: Ledger, project: ProjectConfig, id: string, commands?: string[]): string {
+  const s = load(ledger, id);
+  if (s.status !== "blocked") throw new HumanCommandError(`${id} is ${s.status}, not blocked`);
+  const cmds = (commands?.length ? commands : s.permission_requests).map((c) => c.trim()).filter(Boolean);
+  if (!cmds.length)
+    throw new HumanCommandError(`${id} asked for no commands: name them, e.g. mozart allow ${id} chmod`);
+  const added = cmds.filter((c) => !project.commands.allow.includes(c));
+  project.commands.allow.push(...added);
+  const path = projectConfigPath(ledger.repo);
+  const doc = parseDocument(readFileSync(path, "utf8"));
+  doc.setIn(["commands", "allow"], [...project.commands.allow]);
+  atomicWrite(path, doc.toString());
+  s.notes.push({
+    at: now(),
+    kind: "answer",
+    text: `The human allowed ${cmds.map((c) => `\`${c}\``).join(", ")}: you may run ${cmds.length > 1 ? "them" : "it"} now.`,
+    delivered: false,
+  });
+  clearEscalation(s);
+  transition(ledger, s, "ready", `allowed ${cmds.join(", ")}`);
+  record(ledger, "allow", id, { commands: cmds });
+  return `Allowed ${cmds.join(", ")} for this project (commands.allow); ${id} is ready again.`;
+}
+
 export function answerStory(ledger: Ledger, id: string, answer: string): string {
   const s = load(ledger, id);
   if (s.status !== "blocked") throw new HumanCommandError(`${id} is ${s.status}, not blocked`);
@@ -34,8 +72,7 @@ export function answerStory(ledger: Ledger, id: string, answer: string): string 
     text: `Q: ${s.questions.join("\nQ: ")}\nA (human): ${answer}`,
     delivered: false,
   });
-  s.questions = [];
-  s.awaiting_human = false;
+  clearEscalation(s);
   transition(ledger, s, "ready", "answered by the human");
   record(ledger, "answer", id);
   return `${id} is ready again with your answer. Run \`mozart run\` to continue.`;
@@ -57,7 +94,7 @@ export async function retryStory(ledger: Ledger, id: string, note?: string): Pro
   s.attempts = [];
   s.review_cycles = 0;
   s.reviews = [];
-  s.awaiting_human = false;
+  clearEscalation(s);
   if (note) s.notes.push({ at: now(), kind: "human", text: note, delivered: false });
   transition(ledger, s, "ready", "retry requested by the human");
   record(ledger, "retry", id, { note: !!note });

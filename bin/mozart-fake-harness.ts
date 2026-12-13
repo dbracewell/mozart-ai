@@ -8,7 +8,7 @@
 // Output is JSON lines in the fake stream format parsed by src/harness/fake.ts.
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 
 export type FakeStep =
@@ -97,7 +97,9 @@ async function main(): Promise<void> {
         out({ type: "usage", input: step.input, output: step.output, cost: step.cost });
       else process.stdout.write(step.line + "\n");
     } else if ("write" in step) {
-      const p = join(process.cwd(), step.write);
+      // `$VAR` in the path expands from the environment (e.g. "$TMPDIR/x"); absolute paths stay as they are.
+      const w = step.write.replace(/\$(\w+)/g, (_, k: string) => process.env[k] ?? "");
+      const p = isAbsolute(w) ? w : join(process.cwd(), w);
       mkdirSync(dirname(p), { recursive: true });
       writeFileSync(p, step.content);
       out({ type: "file", path: step.write });

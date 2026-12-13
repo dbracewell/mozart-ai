@@ -4,6 +4,8 @@ export interface GraphStory {
   id: string;
   depends_on?: string[];
   areas?: string[];
+  /** Story points; 1 if missing. Used for the critical path. */
+  estimate?: number;
 }
 
 export interface BacklogGraph {
@@ -13,6 +15,9 @@ export interface BacklogGraph {
   /** Story ids on a dependency cycle or blocked behind one. */
   cycle: string[];
   duplicates: string[];
+  /** The longest dependency chain by points: the sprint cannot finish sooner than this. */
+  criticalPath: string[];
+  criticalPoints: number;
 }
 
 export function analyzeGraph(stories: GraphStory[]): BacklogGraph {
@@ -54,7 +59,39 @@ export function analyzeGraph(stories: GraphStory[]): BacklogGraph {
   }
   const cycle = placed < ids.size ? [...ids].filter((id) => (indegree.get(id) ?? 0) > 0).sort() : [];
   const ok = !dangling.length && !cycle.length && !duplicates.length;
-  return { waves: ok ? waves : [], dangling, cycle, duplicates };
+  const critical = ok ? criticalPath(stories, waves) : { path: [], points: 0 };
+  return {
+    waves: ok ? waves : [],
+    dangling,
+    cycle,
+    duplicates,
+    criticalPath: critical.path,
+    criticalPoints: critical.points,
+  };
+}
+
+/** Longest path through the DAG weighted by estimate, visiting stories in wave order. */
+function criticalPath(stories: GraphStory[], waves: string[][]): { path: string[]; points: number } {
+  const byId = new Map(stories.map((s) => [s.id, s]));
+  const best = new Map<string, { points: number; prev?: string }>();
+  for (const id of waves.flat()) {
+    const s = byId.get(id)!;
+    let prev: string | undefined;
+    let base = 0;
+    for (const d of s.depends_on ?? []) {
+      const b = best.get(d)?.points ?? 0;
+      if (b > base || (b === base && prev === undefined)) {
+        base = b;
+        prev = d;
+      }
+    }
+    best.set(id, { points: base + (s.estimate ?? 1), prev });
+  }
+  let end: string | undefined;
+  for (const [id, b] of best) if (!end || b.points > best.get(end)!.points) end = id;
+  const path: string[] = [];
+  for (let at = end; at; at = best.get(at)?.prev) path.unshift(at);
+  return { path, points: end ? best.get(end)!.points : 0 };
 }
 
 /** All transitive dependencies of each story. */

@@ -87,6 +87,10 @@ export const StorySchema = z.object({
   questions: z.array(z.string()).default([]),
   /** Blocked and the SM could not answer: waiting for `mozart answer`. */
   awaiting_human: z.boolean().default(false),
+  /** What kind of answer the human owes: a product decision, a command to allow, or other. */
+  escalation: z.enum(["product", "permission", "other"]).optional(),
+  /** Commands the engineer was denied and asked for (escalation "permission"). */
+  permission_requests: z.array(z.string()).default([]),
   /** Engineer summary and changed files, kept for dependent stories' context. */
   summary: z.string().optional(),
   files_changed: z.array(z.string()).default([]),
@@ -130,6 +134,7 @@ export const RUN_KINDS = [
   "implement",
   "review",
   "conflict",
+  "retro",
   "triage",
   "report",
 ] as const;
@@ -158,6 +163,8 @@ export const RunRecordSchema = z.object({
   /** "billed" for API-key auth, "notional" for list-price estimates on a subscription. */
   cost_basis: z.enum(["billed", "notional", "unknown"]).optional(),
   duration_ms: z.number().optional(),
+  /** Files the run changed outside its permissions (reverted). */
+  violations: z.array(z.string()).optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
@@ -178,5 +185,21 @@ export const LearningSchema = z.object({
   source: z.string(),
   status: z.enum(["pending", "accepted", "rejected"]).default("pending"),
   created: z.string(),
+  /** Why the retro (or the human) accepted or rejected it. */
+  reason: z.string().optional(),
 });
 export type Learning = z.infer<typeof LearningSchema>;
+
+/**
+ * Something worth doing later: a finding from a passing review, or an engineer's follow-up.
+ * Kept in .mozart/backlog/follow-ups.yaml; open ones are candidates for the next sprint's plan.
+ */
+export const FollowUpSchema = z.object({
+  id: z.string().regex(/^U-\d+$/),
+  story: z.string(),
+  source: z.string(),
+  text: z.string(),
+  status: z.enum(["open", "planned", "dismissed"]).default("open"),
+  created: z.string(),
+});
+export type FollowUp = z.infer<typeof FollowUpSchema>;

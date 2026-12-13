@@ -16,15 +16,17 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse, stringify } from "yaml";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   EpicSchema,
   EventSchema,
+  FollowUpSchema,
   LearningSchema,
   RunRecordSchema,
   SprintSchema,
   StorySchema,
   type Epic,
+  type FollowUp,
   type Learning,
   type MozartEvent,
   type RunRecord,
@@ -46,6 +48,7 @@ export const LAYOUT = {
   epics: "backlog/epics",
   stories: "backlog/stories",
   sprints: "backlog/sprints",
+  followUps: "backlog/follow-ups.yaml",
   memory: "memory",
   brief: "memory/project-brief.md",
   learnings: "memory/learnings.jsonl",
@@ -64,6 +67,7 @@ export const MOZART_OWNED = [
   `${MOZART_DIR}/${LAYOUT.runs}/**`,
   `${MOZART_DIR}/${LAYOUT.learnings}`,
   `${MOZART_DIR}/${LAYOUT.sprints}/**`,
+  `${MOZART_DIR}/${LAYOUT.followUps}`,
   `${MOZART_DIR}/pm-chat.jsonl`,
 ];
 
@@ -333,16 +337,62 @@ export class Ledger {
     return added;
   }
 
-  setLearningStatus(ids: string[] | "all-pending", status: Learning["status"]): Learning[] {
+  setLearningStatus(
+    ids: string[] | "all-pending",
+    status: Learning["status"],
+    extra: { reason?: string; text?: string } = {},
+  ): Learning[] {
     const all = this.learnings();
     const changed: Learning[] = [];
     for (const l of all) {
       if (ids === "all-pending" ? l.status === "pending" : ids.includes(l.id)) {
         l.status = status;
+        if (extra.reason) l.reason = extra.reason;
+        if (extra.text) l.text = extra.text;
         changed.push(l);
       }
     }
     atomicWrite(this.path(LAYOUT.learnings), all.map((l) => JSON.stringify(l) + "\n").join(""));
+    return changed;
+  }
+
+  // ---- follow-ups ----
+
+  followUps(): FollowUp[] {
+    const p = this.path(LAYOUT.followUps);
+    if (!existsSync(p)) return [];
+    return z.array(FollowUpSchema).parse(parse(readFileSync(p, "utf8")) ?? []);
+  }
+
+  /** Adds follow-ups for a story, skipping texts it already has. */
+  addFollowUps(story: string, items: { source: string; text: string }[]): FollowUp[] {
+    if (!items.length) return [];
+    const all = this.followUps();
+    let n = Math.max(0, ...all.map((u) => Number(u.id.slice(2))));
+    const seen = new Set(all.filter((u) => u.story === story).map((u) => u.text.trim().toLowerCase()));
+    const added: FollowUp[] = [];
+    for (const it of items) {
+      const key = it.text.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      added.push({
+        id: `U-${++n}`,
+        story,
+        source: it.source,
+        text: it.text.trim(),
+        status: "open",
+        created: now(),
+      });
+    }
+    if (added.length) atomicWrite(this.path(LAYOUT.followUps), stringify([...all, ...added]));
+    return added;
+  }
+
+  setFollowUpStatus(ids: string[], status: FollowUp["status"]): FollowUp[] {
+    const all = this.followUps();
+    const changed = all.filter((u) => ids.includes(u.id));
+    for (const u of changed) u.status = status;
+    if (changed.length) atomicWrite(this.path(LAYOUT.followUps), stringify(all));
     return changed;
   }
 

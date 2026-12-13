@@ -17,6 +17,7 @@ export const GITIGNORE_ENTRIES = [
   ".worktrees/",
   ".mozart/index.sqlite*",
   ".mozart/runs/*/transcript.jsonl",
+  ".mozart/runs/*/tmp/",
   ".mozart/lock",
   ".mozart-result.json",
 ];

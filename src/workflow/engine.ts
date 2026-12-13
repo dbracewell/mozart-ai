@@ -14,6 +14,7 @@ import type { Story, StoryNote } from "../ledger/schemas.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
+import { runRetro } from "./retro.ts";
 import { TERMINAL, transition } from "./story-machine.ts";
 
 export interface EngineOptions {
@@ -127,6 +128,15 @@ export class Engine {
 
     const all = [...this.stories.values()];
     const done = all.every((s) => TERMINAL.includes(s.status));
+    if (done && sprint.status !== "done" && !this.stopping && this.project.workflow.retro) {
+      this.log(`Sprint ${sprint.id} is done: the Scrum Master is running the retro...`);
+      const r = await runRetro(this.rt, this.team, sprint);
+      this.log(
+        r.ok
+          ? `Retro: ${r.accepted} learning(s) accepted, ${r.rejected} rejected${r.report ? `; see ${r.report}` : ""}.`
+          : `The retro failed (${r.error}); learnings stay pending.`,
+      );
+    }
     if (done && sprint.status !== "done") {
       sprint.status = "done";
       sprint.finished_at = now();
@@ -510,10 +520,27 @@ export class Engine {
     if (!succeeded(res) || res.result.agentResult!.status === "failed")
       return this.fail(s, res, "implement", failureText(res));
     const ar = res.result.agentResult!;
+    if (ar.follow_ups.length)
+      this.ledger.addFollowUps(
+        s.id,
+        ar.follow_ups.map((f) => ({ source: agent.name, text: `${f.title}: ${f.reason}` })),
+      );
     if (ar.status === "blocked" || ar.status === "needs_input") {
       s.questions = ar.questions.length ? ar.questions : [ar.summary];
-      s.awaiting_human = false;
       await commitAll(wt.path, `${s.id}: work in progress`);
+      if (ar.permission_requests.length) {
+        // Only the human can widen permissions: skip triage (Phase 1 exit finding 2).
+        s.permission_requests = ar.permission_requests;
+        s.awaiting_human = true;
+        s.escalation = "permission";
+        this.to(s, "blocked", `${agent.name} needs ${ar.permission_requests.join(", ")}`);
+        this.ledger.appendEvent("story.needs_human", {
+          story: s.id,
+          data: { reason: "permission", commands: ar.permission_requests, questions: s.questions },
+        });
+        return;
+      }
+      s.awaiting_human = false;
       return this.to(s, "blocked", `${agent.name} asked ${s.questions.length} question(s)`);
     }
 
@@ -666,11 +693,12 @@ export class Engine {
       return this.to(s, "ready", "answered by the Scrum Master");
     }
     s.awaiting_human = true;
+    s.escalation = ar?.escalate ?? "product";
     if (ar?.questions.length) s.questions = ar.questions;
     this.save(s);
     this.ledger.appendEvent("story.needs_human", {
       story: s.id,
-      data: { reason: "question", questions: s.questions },
+      data: { reason: "question", escalation: s.escalation, questions: s.questions },
     });
     this.log(`${s.id}: needs your answer: ${s.questions.join(" / ")}`);
   }
@@ -690,6 +718,13 @@ export class Engine {
       s.merged_sha = out.sha;
       this.to(s, "merged", out.sha.slice(0, 10));
       this.ledger.appendEvent("merge.merged", { story: s.id, data: { sha: out.sha } });
+      // Findings from passing reviews would otherwise reach no one (Phase 1 exit finding 3).
+      const notes = s.reviews
+        .filter((r) => r.cycle === s.review_cycles && r.verdict === "pass")
+        .flatMap((r) => r.findings.map((text) => ({ source: r.role, text })));
+      const added = this.ledger.addFollowUps(s.id, notes);
+      if (added.length)
+        this.ledger.appendEvent("followup.recorded", { story: s.id, data: { ids: added.map((u) => u.id) } });
       await this.gitLock.run(() =>
         removeWorktree(this.ledger.repo, wt, { deleteBranch: this.project.git.delete_merged_branches }),
       );
@@ -781,7 +816,11 @@ export function needsYou(stories: Story[]): string[] {
   const out: string[] = [];
   const byId = new Map(stories.map((s) => [s.id, s]));
   for (const s of stories) {
-    if (s.status === "blocked" && s.awaiting_human)
+    if (s.status === "blocked" && s.awaiting_human && s.escalation === "permission")
+      out.push(
+        `${s.id} needs permission to run ${s.permission_requests.map((c) => `\`${c}\``).join(", ")}  →  mozart allow ${s.id}`,
+      );
+    else if (s.status === "blocked" && s.awaiting_human)
       out.push(`${s.id} asks: ${s.questions.join(" / ")}  →  mozart answer ${s.id} "..."`);
     if (s.status === "escalated") {
       const why = [...s.history].reverse().find((h) => h.to === "escalated")?.reason ?? "escalated";

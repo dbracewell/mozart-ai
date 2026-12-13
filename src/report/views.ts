@@ -28,6 +28,7 @@ export interface StatusView {
   running: { story: string; agent: string; kind: string; run: string }[];
   needsYou: string[];
   metrics: Metrics;
+  followUpsOpen: number;
 }
 
 export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metrics): StatusView {
@@ -48,6 +49,7 @@ export function statusView(ledger: Ledger, project: ProjectConfig, metrics: Metr
     running: engineUp ? running : [],
     needsYou: needs,
     metrics,
+    followUpsOpen: ledger.followUps().filter((u) => u.status === "open").length,
   };
 }
 
@@ -73,6 +75,7 @@ export function renderStatus(v: StatusView): string {
     lines.push("\nNeeds you:");
     for (const n of v.needsYou) lines.push(`  - ${n}`);
   }
+  if (v.followUpsOpen) lines.push(`\nFollow-ups: ${v.followUpsOpen} open (\`mozart follow-ups\`)`);
   if (v.next) lines.push(`\nNext: ${v.next}`);
   return lines.join("\n");
 }

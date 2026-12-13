@@ -13,7 +13,7 @@ import { writeReport } from "../report/report.ts";
 import { renderBoard, renderStatus, statusView } from "../report/views.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
-import { answerStory, cancelStory, retryStory } from "../workflow/human.ts";
+import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/human.ts";
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
@@ -143,15 +143,20 @@ chat
       const pm = loadTeam(repo).agents.find((a) => a.role === ROLE.pm);
       if (pm) ({ harness, model } = pm);
     }
+    const adapter = getAdapter(harness);
     const res = await runPmChat({
       repo,
-      adapter: getAdapter(harness),
+      adapter,
       model,
       input: process.stdin,
       output: process.stdout,
       brief: o.brief === undefined ? undefined : readFileSync(resolve(o.brief), "utf8"),
     });
-    const cost = res.usage.costUsd === undefined ? "cost not reported" : `$${res.usage.costUsd.toFixed(2)}`;
+    const basis = res.usage.costUsd === undefined ? undefined : (await adapter.probe()).costBasis;
+    const cost =
+      res.usage.costUsd === undefined
+        ? "cost not reported"
+        : `$${res.usage.costUsd.toFixed(2)}${basis === "notional" ? " notional (subscription, list price)" : ""}`;
     console.error(
       `[mozart] ${res.status} after ${res.turns} turn(s), ${res.usage.outputTokens} output tokens, ${cost}`,
     );
@@ -322,7 +327,40 @@ program
     const ids = (v: string) => (v === "all" ? ("all-pending" as const) : v.split(",").map((x) => x.trim()));
     if (o.accept) console.log(`Accepted ${ledger.setLearningStatus(ids(o.accept), "accepted").length}.`);
     if (o.reject) console.log(`Rejected ${ledger.setLearningStatus(ids(o.reject), "rejected").length}.`);
-    for (const l of ledger.learnings()) console.log(`${l.id.padEnd(6)} ${l.status.padEnd(9)} ${l.text}`);
+    for (const l of ledger.learnings())
+      console.log(`${l.id.padEnd(6)} ${l.status.padEnd(9)} ${l.text}${l.reason ? `  (${l.reason})` : ""}`);
+  });
+
+program
+  .command("allow")
+  .description("let a story's engineer run the commands it asked for (adds them to commands.allow)")
+  .argument("<story>", "story id")
+  .argument("[commands...]", "commands to allow instead of what the engineer asked for")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (id: string, commands: string[], o: { cwd: string }) => {
+    const { ledger, project } = await loadContext(resolve(o.cwd));
+    withLock(ledger, "allow", () => console.log(allowStory(ledger, project, id, commands)));
+  });
+
+program
+  .command("follow-ups")
+  .description("findings from passing reviews and engineers' notes; candidates for the next sprint")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--dismiss <ids>", "comma-separated ids to dismiss")
+  .option("--all", "include planned and dismissed ones")
+  .action(async (o: { cwd: string; dismiss?: string; all?: boolean }) => {
+    const { ledger } = await loadContext(resolve(o.cwd));
+    if (o.dismiss)
+      withLock(ledger, "follow-ups", () => {
+        const n = ledger.setFollowUpStatus(
+          o.dismiss!.split(",").map((x) => x.trim()),
+          "dismissed",
+        ).length;
+        console.log(`Dismissed ${n}.`);
+      });
+    for (const u of ledger.followUps())
+      if (o.all || u.status === "open")
+        console.log(`${u.id.padEnd(6)} ${u.status.padEnd(9)} ${u.story} ${u.source}: ${u.text}`);
   });
 
 function withLock(ledger: Ledger, command: string, fn: () => void): void {

@@ -47,6 +47,8 @@ export const ProjectConfigSchema = z.object({
       /** Repair rounds for an invalid backlog before `mozart plan` gives up. */
       max_backlog_repairs: z.number().int().nonnegative().default(2),
       test_timeout_minutes: z.number().positive().default(10),
+      /** The Scrum Master's retro at sprint end (writes reports/<sprint>-retro.md, curates learnings). */
+      retro: z.boolean().default(true),
     })
     .prefault({}),
   budget: z

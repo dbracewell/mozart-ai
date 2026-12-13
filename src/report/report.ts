@@ -37,6 +37,13 @@ function facts(rt: Runtime, m: Metrics): string {
   return [
     `Numbers (computed by Mozart; quote them, do not recompute):\n${renderMetricsTable(m)}`,
     `Stories:\n${cap(lines.join("\n"), 12_000, "stories")}`,
+    `Open follow-ups (review findings and engineers' notes, candidates for the next sprint):\n${
+      rt.ledger
+        .followUps()
+        .filter((u) => u.status === "open")
+        .map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`)
+        .join("\n") || "- none"
+    }`,
     `Needs the human:\n${
       needsYou(stories)
         .map((n) => `- ${n}`)
@@ -49,6 +56,17 @@ const REPORT_TASK = `Write the narrative of a short status report for the human,
 Use these sections: "## What shipped" (user-visible outcomes, one bullet per story or group of stories),
 "## In progress", "## Needs your decision" (numbered, only real decisions), "## Risks", "## Next".
 Plain language, no filler. Use only the facts below; do not invent numbers. Then end with the result block.`;
+
+function followUpSection(rt: Runtime): string {
+  const open = rt.ledger.followUps().filter((u) => u.status === "open");
+  if (!open.length) return "";
+  return [
+    `## Follow-ups (${open.length} open)`,
+    "Findings from passing reviews and engineers' notes. `mozart plan --next` offers them to the planners.",
+    "",
+    ...open.map((u) => `- **${u.id}** (${u.story}, ${u.source}): ${u.text}`),
+  ].join("\n");
+}
 
 export async function writeReport(
   rt: Runtime,
@@ -82,6 +100,7 @@ export async function writeReport(
     title,
     headline,
     narrative,
+    followUpSection(rt),
     "## Numbers\n\nComputed by Mozart from the ledger.\n\n" + renderMetricsTable(m),
   ]
     .filter(Boolean)

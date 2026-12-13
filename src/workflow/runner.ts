@@ -1,6 +1,6 @@
 // Runs one agent for the workflow and records it in the ledger: runs/R-xxxxxx/{run.json, prompt.md,
 // transcript.jsonl}, run.started / run.finished events, and learnings from the result block.
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Agent } from "../config/team.ts";
 import type { ProjectConfig } from "../config/project.ts";
@@ -82,6 +82,9 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   });
 
   spec.onStart?.(record);
+  // A scratch directory per run (Phase 1 exit finding 4): temporary files stay visible and are removed.
+  const tmp = join(dir, "tmp");
+  mkdirSync(tmp, { recursive: true });
   const out = await runAgent(
     rt.adapterFor(spec.agent.harness),
     {
@@ -97,10 +100,11 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
       allowedCommands: spec.allowedCommands,
       enforceWrites: { ignore: MOZART_OWNED },
       transcriptPath: join(dir, "transcript.jsonl"),
+      env: { TMPDIR: tmp },
     },
     (ev) => rt.onEvent?.(record, ev),
     rt.signal,
-  );
+  ).finally(() => rmSync(tmp, { recursive: true, force: true }));
 
   const r = out.result;
   const ar = r.agentResult;
@@ -118,6 +122,7 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
     usage: out.usage,
     cost_basis: out.usage.costUsd === undefined ? "unknown" : rt.costBasis(spec.agent.harness),
     duration_ms: out.durationMs,
+    violations: r.violations?.length ? r.violations : undefined,
   } satisfies Partial<RunRecord>);
   ledger.writeRun(record);
   ledger.appendEvent("run.finished", {
