@@ -275,3 +275,15 @@ export function readDoc(ledger: Ledger, rel: string): string | undefined {
   if (relative(join(ledger.repo, MOZART_DIR), p).startsWith("..")) return undefined;
   return readFileSync(p, "utf8");
 }
+
+/** The latest activity across the most recent runs, newest first (seeds the dashboard's feed). */
+export function recentActivity(ledger: Ledger, limit = 300, runs = 20): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const r of ledger.runs().slice(-runs)) {
+    const p = join(ledger.runDir(r.id), "activity.jsonl");
+    if (!existsSync(p)) continue;
+    for (const a of parseActivity(readFileSync(p, "utf8")))
+      if (a.type !== "usage") out.push({ ...a, run: r.id, story: r.story, agent: r.agent, kind: r.kind });
+  }
+  return out.sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, limit);
+}

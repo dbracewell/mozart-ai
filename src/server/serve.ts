@@ -15,6 +15,7 @@ import {
   buildState,
   listDocs,
   readDoc,
+  recentActivity,
   runDetail,
   storyDetail,
   type EngineState,
@@ -181,7 +182,8 @@ export class Serve {
       if (!["features", "design", "sprint"].includes(gate)) throw new CommandError(`unknown gate ${gate}`);
       const msg = approve(this.ledger, this.rt.project, gate as GateName);
       this.changed();
-      return msg;
+      // serve runs the sprint itself
+      return msg.replace(/Next: `mozart run`\.?/, "The team starts now.");
     },
     answer: (b) => {
       const id = str(b.story, "story");
@@ -285,6 +287,7 @@ export class Serve {
         const d = runDetail(this.ledger, m[1]!);
         return d ? send(res, 200, d) : send(res, 404, { error: "no such run" });
       }
+      if (path === "/api/activity") return send(res, 200, recentActivity(this.ledger));
       if (path === "/api/runs") return send(res, 200, this.ledger.runs().slice(-200));
       if (path === "/api/events") {
         const since = Number(url.searchParams.get("since") ?? 0);

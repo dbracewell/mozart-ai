@@ -1,0 +1,257 @@
+// The JSON the server sends (src/server/state.ts and the ledger schemas), as the client sees it.
+// Kept here rather than imported, because web/ is typechecked against the DOM, not Node.
+
+export type StoryStatus =
+  | "draft"
+  | "ready"
+  | "in_progress"
+  | "blocked"
+  | "failed"
+  | "escalated"
+  | "in_review"
+  | "changes_requested"
+  | "verified"
+  | "merging"
+  | "conflict"
+  | "merged"
+  | "done"
+  | "cancelled";
+
+export type NeedsYouItem =
+  | { kind: "gate"; gate: "features" | "design" | "sprint"; text: string }
+  | { kind: "question"; story: string; title: string; questions: string[]; escalation?: string; text: string }
+  | {
+      kind: "permission";
+      story: string;
+      title: string;
+      commands: string[];
+      questions: string[];
+      text: string;
+    }
+  | { kind: "escalated"; story: string; title: string; reason: string; text: string }
+  | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
+  | { kind: "budget"; spent: number; limit: number; text: string };
+
+export interface StoryCard {
+  id: string;
+  epic?: string;
+  title: string;
+  status: StoryStatus;
+  estimate: number;
+  depends_on: string[];
+  needs: string[];
+  areas: string[];
+  assignee?: string;
+  active?: { run: string; kind: string; agent: string };
+  awaiting_human: boolean;
+  escalation?: string;
+  sprint?: string;
+  since?: string;
+  costUsd: number;
+  runs: number;
+}
+
+export interface AgentCard {
+  name: string;
+  role: string;
+  harness: string;
+  model?: string;
+  current?: { story: string; kind: string; run: string };
+  runs: number;
+  succeeded: number;
+  costUsd: number;
+  durationMs: number;
+  outputTokens: number;
+}
+
+export interface Aggregate {
+  key: string;
+  runs: number;
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  durationMs: number;
+}
+
+export interface SprintStat {
+  id: string;
+  status: string;
+  stories: number;
+  points: number;
+  pointsDone: number;
+  carriedOver: number;
+  costUsd: number;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+}
+
+export interface Metrics {
+  sprint?: {
+    id: string;
+    status: string;
+    startedAt?: string;
+    finishedAt?: string;
+    points: number;
+    stories: number;
+  };
+  counts: Record<StoryStatus, number>;
+  storiesDone: number;
+  storiesTotal: number;
+  pointsDone: number;
+  pointsTotal: number;
+  medianLeadTimeMs?: number;
+  firstPassRate?: number;
+  failedAttempts: number;
+  escalations: number;
+  reviewCycles: number;
+  conflicts: number;
+  byRole: Aggregate[];
+  byHarness: Aggregate[];
+  byStory: { id: string; costUsd: number; runs: number }[];
+  cost: { totalUsd: number; basis: string; runsWithoutCost: number; uncostedHarnesses: string[] };
+  parallelism: { achieved: number; possible: number };
+  interventions: number;
+  approvals: number;
+  elapsedMs?: number;
+  sprintCostUsd: number;
+  projections: {
+    sprints: SprintStat[];
+    velocity?: number;
+    throughputPerDay?: number;
+    costPerPoint?: number;
+    pointsDoneTotal: number;
+    burndown: { at: string; remaining: number }[];
+    forecastFinish?: string;
+  };
+}
+
+export interface GateStatus {
+  featuresDrafted: boolean;
+  featuresApproved: boolean;
+  featuresChangedSinceApproval: boolean;
+  designDrafted: boolean;
+  designApprovalRequired: boolean;
+  designApproved: boolean;
+  planReady: boolean;
+  sprintApproved: boolean;
+  sprintDone: boolean;
+}
+
+export interface ServeStatus {
+  mode: "serve" | "read_only";
+  engine: "running" | "idle" | "paused" | "planning" | "stopping" | "read_only";
+  message?: string;
+  planning?: boolean;
+}
+
+export interface DashboardState {
+  project: string;
+  generatedAt: string;
+  serve: ServeStatus;
+  gates: GateStatus;
+  next?: string;
+  needsYou: NeedsYouItem[];
+  sprint?: {
+    id: string;
+    status: string;
+    waves: string[][];
+    points: number;
+    criticalPath: string[];
+    carriedOver: string[];
+  };
+  sprints: string[];
+  stories: StoryCard[];
+  team: AgentCard[];
+  metrics: Metrics;
+  followUpsOpen: number;
+  learningsPending: number;
+  budget: { perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
+  lastSeq: number;
+}
+
+export interface LedgerEvent {
+  seq: number;
+  ts: string;
+  type: string;
+  story?: string;
+  run?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface ActivityLine {
+  at: string;
+  type: "message" | "tool" | "file" | "error" | "usage";
+  text: string;
+  ok?: boolean;
+  run?: string;
+  story?: string;
+  agent?: string;
+  kind?: string;
+}
+
+export interface RunRecord {
+  id: string;
+  kind: string;
+  role: string;
+  agent: string;
+  harness: string;
+  model?: string;
+  story?: string;
+  started_at: string;
+  finished_at?: string;
+  outcome?: string;
+  reason?: string;
+  status?: string;
+  verdict?: string;
+  summary?: string;
+  usage?: { inputTokens: number; outputTokens: number; costUsd?: number };
+  cost_basis?: string;
+  duration_ms?: number;
+  violations?: string[];
+}
+
+export interface Story extends Omit<StoryCard, "costUsd" | "runs" | "since" | "sprint"> {
+  description: string;
+  acceptance_criteria: string[];
+  risk: string;
+  branch?: string;
+  summary?: string;
+  files_changed: string[];
+  merged_sha?: string;
+  questions: string[];
+  permission_requests: string[];
+  attempts: { at: string; run: string; kind: string; outcome: string; reason?: string }[];
+  reviews: {
+    at: string;
+    cycle: number;
+    role: string;
+    agent: string;
+    run: string;
+    verdict: "pass" | "fail" | "error";
+    summary: string;
+    findings: string[];
+  }[];
+  notes: { at: string; kind: string; text: string }[];
+  history: { at: string; from: string; to: string; reason?: string }[];
+}
+
+export interface FollowUp {
+  id: string;
+  story: string;
+  source: string;
+  text: string;
+  status: "open" | "planned" | "dismissed";
+  created: string;
+}
+
+export interface Learning {
+  id: string;
+  text: string;
+  tags: string[];
+  source: string;
+  status: "pending" | "accepted" | "rejected";
+  created: string;
+  reason?: string;
+}

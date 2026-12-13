@@ -1,0 +1,169 @@
+// The dashboard's pure view-model functions (web/lib).
+import { describe, expect, it } from "vitest";
+import { boardColumns } from "../../web/lib/board.ts";
+import {
+  barPath,
+  burndownGeometry,
+  hbarPath,
+  linear,
+  niceMax,
+  niceTicks,
+  stepPath,
+} from "../../web/lib/charts.ts";
+import { describeEvent } from "../../web/lib/events.ts";
+import { ago, duration, roleLabel, statusTone, tokens, usd } from "../../web/lib/format.ts";
+import { layoutGraph, NODE_H, NODE_W } from "../../web/lib/layout.ts";
+import type { StoryCard, StoryStatus } from "../../web/lib/types.ts";
+
+const card = (id: string, status: StoryStatus, extra: Partial<StoryCard> = {}): StoryCard => ({
+  id,
+  title: `Story ${id}`,
+  status,
+  estimate: 2,
+  depends_on: [],
+  needs: [],
+  areas: [],
+  awaiting_human: false,
+  costUsd: 0,
+  runs: 0,
+  ...extra,
+});
+
+describe("format", () => {
+  it("formats money, durations, tokens and ages", () => {
+    expect(usd(1.234)).toBe("$1.23");
+    expect(usd(undefined)).toBe("–");
+    expect(duration(45_000)).toBe("45s");
+    expect(duration(125_000)).toBe("2m 05s");
+    expect(duration(3 * 3600_000 + 60_000)).toBe("3h 01m");
+    expect(duration(50 * 3600_000)).toBe("2d 2h");
+    expect(tokens(950)).toBe("950");
+    expect(tokens(2500)).toBe("2.5k");
+    expect(tokens(1_500_000)).toBe("1.5M");
+    const now = Date.parse("2026-01-01T12:00:00Z");
+    expect(ago("2026-01-01T11:59:55Z", now)).toBe("just now");
+    expect(ago("2026-01-01T11:57:00Z", now)).toBe("3m ago");
+    expect(roleLabel("security_engineer")).toBe("Security Engineer");
+    expect(roleLabel("data_wrangler")).toBe("Data wrangler");
+  });
+
+  it("gives every status a tone", () => {
+    expect(statusTone("done")).toBe("good");
+    expect(statusTone("escalated")).toBe("critical");
+    expect(statusTone("blocked")).toBe("warning");
+    expect(statusTone("in_review")).toBe("active");
+    expect(statusTone("ready")).toBe("neutral");
+  });
+});
+
+describe("board", () => {
+  it("groups a sprint's stories into columns, by id order", () => {
+    const stories = [
+      card("S-010", "done", { sprint: "sprint-01" }),
+      card("S-002", "ready", { sprint: "sprint-01" }),
+      card("S-003", "escalated", { sprint: "sprint-01" }),
+      card("S-004", "merging", { sprint: "sprint-01" }),
+      card("S-001", "in_progress", { sprint: "sprint-01" }),
+      card("S-020", "ready", { sprint: "sprint-02" }),
+    ];
+    const cols = boardColumns(stories, "sprint-01");
+    expect(Object.fromEntries(cols.map((c) => [c.key, c.stories.map((s) => s.id)]))).toEqual({
+      ready: ["S-002"],
+      doing: ["S-001"],
+      stuck: ["S-003"],
+      review: ["S-004"],
+      done: ["S-010"],
+    });
+    expect(
+      boardColumns(stories)
+        .find((c) => c.key === "ready")!
+        .stories.map((s) => s.id),
+    ).toEqual(["S-002", "S-020"]);
+  });
+});
+
+describe("graph layout", () => {
+  it("places waves in columns and draws edges, marking the critical path", () => {
+    const stories = [
+      card("S-001", "done"),
+      card("S-002", "ready"),
+      card("S-003", "ready", { depends_on: ["S-001", "S-002"] }),
+      card("S-004", "ready", { depends_on: ["S-003", "S-099"] }), // S-099: an earlier sprint
+    ];
+    const g = layoutGraph([["S-001", "S-002"], ["S-003"], ["S-004"]], stories, ["S-001", "S-003", "S-004"]);
+    const at = Object.fromEntries(g.nodes.map((n) => [n.id, n]));
+    expect(at["S-001"]!.x).toBe(at["S-002"]!.x);
+    expect(at["S-002"]!.y).toBeGreaterThan(at["S-001"]!.y + NODE_H - 1);
+    expect(at["S-003"]!.x).toBeGreaterThan(at["S-001"]!.x + NODE_W);
+    expect(g.edges.map((e) => `${e.from}>${e.to}:${e.critical}`)).toEqual([
+      "S-001>S-003:true",
+      "S-002>S-003:false",
+      "S-003>S-004:true",
+    ]);
+    expect(at["S-002"]!.critical).toBe(false);
+    expect(g.width).toBeGreaterThanOrEqual(at["S-004"]!.x + NODE_W);
+    expect(g.height).toBeGreaterThanOrEqual(at["S-002"]!.y + NODE_H);
+    expect(g.waves.map((w) => w.label)).toEqual(["Wave 1", "Wave 2", "Wave 3"]);
+  });
+});
+
+describe("charts", () => {
+  it("scales and picks round ticks", () => {
+    const s = linear([0, 10], [100, 0]);
+    expect(s(0)).toBe(100);
+    expect(s(5)).toBe(50);
+    expect(niceTicks(0, 20, 4)).toEqual([0, 5, 10, 15, 20]);
+    expect(niceTicks(0, 7, 4)).toEqual([0, 2, 4, 6]);
+    expect(niceMax(19)).toBe(20);
+    expect(niceMax(0.3)).toBe(0.5);
+    expect(niceMax(0)).toBe(1);
+  });
+
+  it("draws step lines and bars with a rounded data end only", () => {
+    expect(
+      stepPath([
+        { x: 0, y: 10 },
+        { x: 5, y: 4 },
+      ]),
+    ).toBe("M0,10 H5 V4");
+    const bar = barPath(10, 20, 30, 50);
+    expect(bar.startsWith("M10,70 V24")).toBe(true); // square at the baseline (y=70)
+    expect(barPath(0, 0, 10, 0)).toBe("");
+    expect(hbarPath(0, 0, 2, 10)).toContain("H0");
+  });
+
+  it("lays out a burndown with a forecast to zero", () => {
+    const t0 = Date.now() - 60 * 60_000;
+    const iso = (m: number) => new Date(t0 + m * 60_000).toISOString();
+    const g = burndownGeometry(
+      [
+        { at: iso(0), remaining: 10 },
+        { at: iso(30), remaining: 6 },
+      ],
+      new Date(Date.now() + 60 * 60_000).toISOString(),
+      400,
+      200,
+    );
+    expect(g.points).toHaveLength(2);
+    expect(g.points[1]!.y).toBe(g.y(6));
+    expect(g.points[1]!.y).toBeGreaterThan(g.points[0]!.y); // fewer points left sit lower
+    expect(g.forecast).toMatch(/^M[\d.]+,[\d.]+ L[\d.]+,[\d.]+$/);
+    expect(g.forecast!.endsWith(`${g.x.range[1]},${g.y(0)}`)).toBe(true);
+    expect(burndownGeometry([{ at: iso(0), remaining: 0 }], undefined, 400, 200).forecast).toBeUndefined();
+  });
+});
+
+describe("events", () => {
+  it("describes the events the feed shows and hides bookkeeping", () => {
+    expect(
+      describeEvent({
+        seq: 1,
+        ts: "",
+        type: "story.status_changed",
+        data: { from: "ready", to: "in_progress", reason: "engineer-1" },
+      }),
+    ).toBe("ready → in_progress (engineer-1)");
+    expect(describeEvent({ seq: 2, ts: "", type: "engine.started" })).toBeUndefined();
+    expect(describeEvent({ seq: 3, ts: "", type: "followup.recorded" })).toBe("followup recorded");
+  });
+});

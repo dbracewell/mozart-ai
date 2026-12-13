@@ -1,0 +1,204 @@
+// Home: what only the human can unblock, each with its action; otherwise what happens next.
+import { useState } from "preact/hooks";
+import { ago, usd } from "../lib/format.ts";
+import type { DashboardState, NeedsYouItem } from "../lib/types.ts";
+import { command, config, useStore } from "../store.ts";
+import { html, StoryLink } from "../ui.ts";
+
+const GATE_REVIEW: Record<string, { href: string; label: string }[]> = {
+  features: [
+    { href: "#/docs/product/features.md", label: "Read features.md" },
+    { href: "#/docs/product/vision.md", label: "Read the vision" },
+  ],
+  design: [{ href: "#/docs", label: "Read the design" }],
+  sprint: [
+    { href: "#/graph", label: "See the plan" },
+    { href: "#/board", label: "See the stories" },
+  ],
+};
+
+function Busy({
+  onClick,
+  children,
+  kind = "primary",
+  disabled = false,
+}: {
+  onClick: () => Promise<unknown>;
+  children: unknown;
+  kind?: string;
+  disabled?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  return html`<button
+    class=${`btn ${kind}`}
+    disabled=${busy || disabled || config.readOnly}
+    onClick=${async () => {
+      setBusy(true);
+      try {
+        await onClick();
+      } finally {
+        setBusy(false);
+      }
+    }}
+  >
+    ${children}
+  </button>`;
+}
+
+function Answer({ story }: { story: string }) {
+  const [text, setText] = useState("");
+  return html`<form class="answer" onSubmit=${(e: Event) => e.preventDefault()}>
+    <textarea
+      rows="2"
+      placeholder="Your answer"
+      value=${text}
+      disabled=${config.readOnly}
+      onInput=${(e: Event) => setText((e.target as HTMLTextAreaElement).value)}
+    ></textarea>
+    <${Busy}
+      disabled=${!text.trim()}
+      onClick=${async () => {
+        if (await command("answer", { story, answer: text })) setText("");
+      }}
+      >Answer<//
+    >
+  </form>`;
+}
+
+function Item({ item, isNew }: { item: NeedsYouItem; isNew: boolean }) {
+  const cls = `need ${isNew ? "is-new" : ""}`;
+  switch (item.kind) {
+    case "gate":
+      return html`<article class=${`${cls} need-gate`}>
+        <div class="need-kind">Approval</div>
+        <h3>${item.text}</h3>
+        <div class="row">
+          ${GATE_REVIEW[item.gate]?.map((l) => html`<a class="btn ghost" href=${l.href}>${l.label}</a>`)}
+          <${Busy} onClick=${() => command("approve", { gate: item.gate })}>Approve ${item.gate}<//>
+        </div>
+      </article>`;
+    case "question":
+      return html`<article class=${cls}>
+        <div class="need-kind">Question${item.escalation ? ` · ${item.escalation}` : ""}</div>
+        <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
+        <ul class="questions">
+          ${item.questions.map((q) => html`<li>${q}</li>`)}
+        </ul>
+        <${Answer} story=${item.story} />
+      </article>`;
+    case "permission":
+      return html`<article class=${cls}>
+        <div class="need-kind">Permission</div>
+        <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
+        <p>The engineer was denied ${item.commands.length === 1 ? "this command" : "these commands"}:</p>
+        <ul class="cmds">
+          ${item.commands.map((c) => html`<li><code>${c}</code></li>`)}
+        </ul>
+        ${item.questions.length ? html`<p class="muted">${item.questions.join(" ")}</p>` : null}
+        <div class="row">
+          <${Busy} onClick=${() => command("allow", { story: item.story })}>Allow and resume<//>
+          <${Busy} kind="ghost" onClick=${() => command("cancel", { story: item.story })}>Cancel the story<//>
+        </div>
+        <details>
+          <summary>Answer instead</summary>
+          <${Answer} story=${item.story} />
+        </details>
+      </article>`;
+    case "escalated":
+      return html`<article class=${cls}>
+        <div class="need-kind critical">Escalated</div>
+        <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
+        <p>${item.reason}</p>
+        <div class="row">
+          <${Busy} onClick=${() => command("retry", { story: item.story })}>Retry<//>
+          <${Busy} kind="ghost" onClick=${() => command("cancel", { story: item.story })}>Cancel<//>
+          <a class="btn ghost" href=${`#/story/${item.story}`}>See what happened</a>
+        </div>
+      </article>`;
+    case "waiting":
+      return html`<article class=${cls}>
+        <div class="need-kind">Waiting</div>
+        <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
+        <p>
+          Waits on ${item.on.map((id, i) => html`${i ? ", " : ""}<${StoryLink} id=${id} />`)}, which
+          ${item.on.length === 1 ? "is" : "are"} escalated or cancelled.
+        </p>
+      </article>`;
+    case "budget":
+      return html`<article class=${cls}>
+        <div class="need-kind critical">Budget</div>
+        <h3>${item.text}</h3>
+        <p class="muted">
+          Spent ${usd(item.spent)} of ${usd(item.limit)}. Raise <code>budget.per_sprint_usd</code> in
+          <code>.mozart/project.yaml</code>, then resume.
+        </p>
+        <${Busy} onClick=${() => command("resume")}>Resume<//>
+      </article>`;
+  }
+}
+
+function Next({ st }: { st: DashboardState }) {
+  const s = st.serve;
+  const waiting = st.needsYou.length > 0;
+  // With items above, only say something when the team is busy or there is something else to do.
+  if (waiting && s.engine !== "running" && s.engine !== "planning" && s.engine !== "paused") return null;
+  const running = st.stories.filter((x) => x.active);
+  const g = st.gates;
+  const canPlan = g.featuresApproved && (!st.sprint || g.sprintDone || !g.planReady);
+  return html`<div class="next card">
+    ${
+      s.engine === "running"
+        ? html`<h3>The team is working</h3>
+            <p>
+              ${running.length ? html`${running.map((x, i) => html`${i ? ", " : ""}<${StoryLink} id=${x.id} /> (${x.active?.kind})`)}` : "Between runs."}
+            </p>`
+        : s.engine === "planning"
+          ? html`<h3>Planning</h3>
+              <p>The Tech Manager and Scrum Master are at work. Their runs appear in Activity.</p>`
+          : s.engine === "paused"
+            ? html`<h3>Paused</h3>
+                <p>Running agents were stopped; resume to continue the sprint.</p>`
+            : html`<h3>Nothing needs you</h3>
+                <p>${st.next ?? ""}</p>`
+    }
+    <div class="row">
+      ${
+        canPlan && s.engine !== "planning" && s.mode === "serve"
+          ? html`<${Busy} onClick=${() => command("plan", { next: !!st.sprint })}
+              >${st.sprint ? "Plan the next sprint" : "Plan"}<//
+            >`
+          : null
+      }
+      ${s.mode === "serve" && s.engine === "paused" ? html`<${Busy} onClick=${() => command("resume")}>Resume<//>` : null}
+    </div>
+    ${s.message && !waiting && s.engine === "idle" && s.message !== st.next ? html`<pre class="message">${s.message}</pre>` : null}
+  </div>`;
+}
+
+// htm drops whitespace that spans a line break, so sentences are built as strings.
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const reviewLine = (st: DashboardState) =>
+  `${plural(st.followUpsOpen, "open follow-up")} and ${plural(st.learningsPending, "pending learning")}`;
+
+export function NeedsYou() {
+  const { state: st, seenAt } = useStore();
+  if (!st) return null;
+  const now = Date.now();
+  return html`<div class="page needs">
+    <h1>Needs you ${st.needsYou.length ? html`<span class="count">${st.needsYou.length}</span>` : null}</h1>
+    ${
+      st.needsYou.length
+        ? html`<div class="needs-list">
+            ${st.needsYou.map((n) => html`<${Item} key=${n.text} item=${n} isNew=${now - (seenAt.get(n.text) ?? 0) < 60_000} />`)}
+          </div>`
+        : null
+    }
+    <${Next} st=${st} />
+    ${
+      st.followUpsOpen || st.learningsPending
+        ? html`<p class="muted">${reviewLine(st)}: <a href="#/learnings">review them</a>.</p>`
+        : null
+    }
+    <p class="muted small">Updated ${ago(st.generatedAt)}.</p>
+  </div>`;
+}

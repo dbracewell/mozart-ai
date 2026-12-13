@@ -76,7 +76,7 @@ export interface Projections {
   sprints: SprintStat[];
   /** Mean points done per finished sprint. */
   velocity?: number;
-  /** Points done per day since the first sprint started. */
+  /** Points done per day since the first sprint started (once a day has passed). */
   throughputPerDay?: number;
   /** Project cost per point done (cost basis as in `cost`). */
   costPerPoint?: number;
@@ -143,7 +143,8 @@ function projections(ledger: Ledger, stories: Story[], totalUsd: number): Projec
   return {
     sprints: stats,
     velocity: finished.length ? finished.reduce((n, x) => n + x.pointsDone, 0) / finished.length : undefined,
-    throughputPerDay: days > 0 ? pointsDoneTotal / days : undefined,
+    // a rate per day means little over less than a day
+    throughputPerDay: days >= 1 ? pointsDoneTotal / days : undefined,
     costPerPoint: pointsDoneTotal > 0 && totalUsd > 0 ? totalUsd / pointsDoneTotal : undefined,
     pointsDoneTotal,
     burndown,
