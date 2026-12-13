@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints), 3 (cloud git: stories merge through forge PRs) and 4 (memory: retrieval, the `mozart-memory` MCP server, prompt notes) are built; Phase 5 (breadth) is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md` to `phase-4-exit.md`).
+Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints), 3 (cloud git: stories merge through forge PRs) and 4 (memory: retrieval, the `mozart-memory` MCP server, prompt notes) are built, and so is Phase 5's first round (Codex and OpenCode adapters, custom and optional roles, Docker isolation); the rest of Phase 5 is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md` to `phase-5-exit.md`).
 
 ## Commands
 
