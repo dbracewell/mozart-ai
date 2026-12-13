@@ -123,7 +123,7 @@ describe("mozart CLI", () => {
     });
     const { stdout } = await promisify(execFile)(process.execPath, [
       cli,
-      "run",
+      "agent",
       "--harness",
       `fake:${sc}`,
       "--prompt",

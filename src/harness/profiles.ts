@@ -6,7 +6,13 @@ import type { PermissionProfile, ProfileName } from "./types.ts";
 export const PROFILES: Record<ProfileName, PermissionProfile> = {
   planner: {
     name: "planner",
-    writePaths: [".mozart/product/**", ".mozart/design/**", ".mozart/backlog/**", ".mozart/reports/**"],
+    writePaths: [
+      ".mozart/product/**",
+      ".mozart/design/**",
+      ".mozart/backlog/**",
+      ".mozart/reports/**",
+      ".mozart/memory/project-brief.md",
+    ],
     shell: "read_only",
   },
   engineer: { name: "engineer", writePaths: ["**"], shell: "build_test" },

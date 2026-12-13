@@ -2,15 +2,54 @@
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { runPmChat } from "../chat/pm-chat.ts";
+import { loadTeam } from "../config/team.ts";
+import { initProject } from "../init.ts";
 import { PROFILES } from "../harness/profiles.ts";
 import { getAdapter, probeAll } from "../harness/registry.ts";
 import { runAgent } from "../harness/run.ts";
 import type { ProfileName } from "../harness/types.ts";
 import { rolePrompt } from "../roles.ts";
 
-const program = new Command()
-  .name("mozart")
-  .description("Conducts a team of AI agents through the SDLC (Phase 0 build)");
+const program = new Command().name("mozart").description("Conducts a team of AI agents through the SDLC");
+
+program
+  .command("init")
+  .description("set up .mozart/ and the integration branch in a git repository")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--test-command <cmd>", "the project's test command (detected if omitted)")
+  .action(async (o: { cwd: string; testCommand?: string }) => {
+    const res = await initProject(resolve(o.cwd), { testCommand: o.testCommand });
+    console.log(
+      res.created ? `Initialized Mozart for ${res.config.project}.` : "Mozart is already set up here.",
+    );
+    for (const n of res.notes) console.log(`- ${n}`);
+    if (res.created) console.log("Next: `mozart chat pm` to define the product.");
+  });
+
+program
+  .command("team")
+  .description("show the resolved team (built-in default merged with .mozart/team.yaml)")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--no-probe", "skip checking the harness CLIs")
+  .action(async (o: { cwd: string; probe: boolean }) => {
+    const team = loadTeam(resolve(o.cwd));
+    const caps = o.probe ? await probeAll() : [];
+    console.log(`Team ${team.name}: up to ${team.maxParallelRuns} runs in parallel`);
+    for (const a of team.agents) {
+      const c = caps.find((x) => x.id === a.harness);
+      const state =
+        !o.probe || a.harness.startsWith("fake:")
+          ? ""
+          : !c?.installed
+            ? "  [not installed]"
+            : c.authenticated
+              ? ""
+              : "  [not authenticated]";
+      console.log(
+        `  ${a.name.padEnd(20)} ${a.role.padEnd(18)} ${a.harness}${a.model ? `/${a.model}` : ""} (${a.profile.name})${state}`,
+      );
+    }
+  });
 
 program
   .command("probe")
@@ -26,8 +65,8 @@ program
   });
 
 program
-  .command("run")
-  .description("run one agent turn headless and print the normalized result")
+  .command("agent")
+  .description("run one agent turn headless and print the normalized result (debugging)")
   .requiredOption("--harness <id>", "claude-code | agy | fake:<scenario.json>")
   .requiredOption("--prompt <text>", "task prompt")
   .option("--cwd <dir>", "working directory", ".")

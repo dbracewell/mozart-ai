@@ -1,0 +1,116 @@
+import { writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { allowedCommands, parseProjectConfig } from "../../src/config/project.ts";
+import { deepMerge, loadTeam, loadTeamConfig, resolveTeam, TeamError } from "../../src/config/team.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+function withTeam(yaml: string): string {
+  const repo = tempDir();
+  mkdirSync(join(repo, ".mozart"));
+  writeFileSync(join(repo, ".mozart/team.yaml"), yaml);
+  return repo;
+}
+
+describe("team config", () => {
+  it("resolves the built-in team: planners and engineers on Claude Code, reviewers on agy", () => {
+    const team = loadTeam();
+    const by = Object.fromEntries(team.agents.map((a) => [a.name, a]));
+    expect(Object.keys(by)).toEqual([
+      "program-manager",
+      "tech-manager",
+      "scrum-master",
+      "engineer-1",
+      "engineer-2",
+      "engineer-3",
+      "tester",
+      "security-engineer",
+    ]);
+    expect(by["tech-manager"]).toMatchObject({ harness: "claude-code", model: "opus", role: "tech_manager" });
+    expect(by["engineer-2"]).toMatchObject({ harness: "claude-code", model: "sonnet" });
+    expect(by["tester"]).toMatchObject({ harness: "agy", model: undefined, role: "tester" });
+    expect(by["tester"]!.profile.name).toBe("reviewer");
+    expect(by["engineer-1"]!.prompt).toMatch(/prompts\/engineer\.md$/);
+    expect(team.roleLimits).toMatchObject({ engineer: 3, tester: 1 });
+    expect(team.maxParallelRuns).toBe(4);
+  });
+
+  it("merges a project override: per-agent harness, disabled roles, profile paths", () => {
+    const repo = withTeam(`
+roles:
+  engineer:
+    count: 2
+    agents:
+      - { name: eng-a }
+      - { name: eng-b, harness: agy }
+  security_engineer: { count: 0 }
+permission_profiles:
+  reviewer: { write_paths: ["spec/**"] }
+`);
+    const team = loadTeam(repo);
+    const eng = team.agents.filter((a) => a.role === "engineer");
+    expect(eng.map((a) => [a.name, a.harness, a.model])).toEqual([
+      ["eng-a", "claude-code", "sonnet"],
+      ["eng-b", "agy", undefined],
+    ]);
+    expect(team.agents.some((a) => a.role === "security_engineer")).toBe(false);
+    expect(team.agents.find((a) => a.role === "tester")!.profile.writePaths).toEqual(["spec/**"]);
+  });
+
+  it("reports every validation problem at once", () => {
+    const repo = withTeam(`
+roles:
+  engineer: { count: 1, harness: codex }
+  tech_manager: { count: 0 }
+  tester: { count: 1, prompt: missing-role }
+`);
+    let err: Error | undefined;
+    try {
+      loadTeam(repo);
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err).toBeInstanceOf(TeamError);
+    expect(err!.message).toMatch(/unknown harness "codex"/);
+    expect(err!.message).toMatch(/tech_manager needs at least one agent/);
+    expect(err!.message).toMatch(/prompt not found/);
+  });
+
+  it("rejects schema errors with the field path", () => {
+    const repo = withTeam("roles:\n  engineer: { count: -1 }\n");
+    expect(() => loadTeamConfig(repo)).toThrow(/roles.engineer.count/);
+  });
+
+  it("accepts fake harnesses for tests", () => {
+    const cfg = loadTeamConfig();
+    cfg.defaults.harness = "fake:/tmp/x.json";
+    for (const r of Object.values(cfg.roles)) delete r.harness;
+    expect(resolveTeam(cfg).agents.every((a) => a.harness === "fake:/tmp/x.json")).toBe(true);
+  });
+
+  it("deepMerge replaces arrays and scalars, merges objects", () => {
+    expect(deepMerge({ a: { b: 1, c: [1] }, d: 1 }, { a: { c: [2] } })).toEqual({
+      a: { b: 1, c: [2] },
+      d: 1,
+    });
+  });
+});
+
+describe("project config", () => {
+  it("fills defaults and reads the legacy test_command", () => {
+    const cfg = parseProjectConfig({ project: "x", workflow: { test_command: "npm test" } });
+    expect(cfg.git.integration_branch).toBe("mozart/integration");
+    expect(cfg.workflow.gates.sprint_start).toBe("required");
+    expect(cfg.commands.test).toBe("npm test");
+    expect(cfg.budget.per_sprint_usd).toBe(40);
+  });
+
+  it("parses the example project file", async () => {
+    const { parse } = await import("yaml");
+    const { readFileSync } = await import("node:fs");
+    const raw = parse(readFileSync(new URL("../../examples/mozart.project.yaml", import.meta.url), "utf8"));
+    const cfg = parseProjectConfig(raw);
+    expect(cfg.project).toBe("todo-api");
+    expect(allowedCommands(cfg)).toEqual(["npm test"]);
+  });
+});

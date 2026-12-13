@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach } from "vitest";
 import type { FakeScenario } from "../../bin/mozart-fake-harness.ts";
+import { StorySchema, type Story } from "../../src/ledger/schemas.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -41,3 +42,14 @@ export function tempRepo(files: Record<string, string> = { "README.md": "toy\n" 
 
 export const RESULT_DONE = (extra: Record<string, unknown> = {}) =>
   "Done.\n\n```json\n" + JSON.stringify({ status: "done", summary: "did it", ...extra }) + "\n```";
+
+/** A valid story with defaults, for ledger and engine tests. */
+export function story(id: string, extra: Partial<Story> = {}): Story {
+  return StorySchema.parse({
+    id,
+    title: `Story ${id}`,
+    acceptance_criteria: ["works"],
+    estimate: 2,
+    ...extra,
+  });
+}

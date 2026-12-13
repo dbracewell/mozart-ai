@@ -1,0 +1,54 @@
+# Mozart's built-in team (docs/03-team-and-roles.md). A project overrides any part of it in
+# .mozart/team.yaml: roles merge by key, and an `agents` list replaces the default list.
+version: 1
+name: default-software-team
+
+defaults:
+  harness: claude-code
+  timeout_minutes: 30
+  stall_minutes: 10
+
+concurrency:
+  max_parallel_runs: 4
+
+# Overrides for the built-in permission profiles (src/harness/profiles.ts), if needed:
+# permission_profiles:
+#   reviewer: { write_paths: ["test/**", "spec/**"] }
+
+roles:
+  program_manager:
+    count: 1
+    model: opus
+    permissions: planner
+    talks_to_human: true
+
+  tech_manager:
+    count: 1
+    model: opus
+    permissions: planner
+
+  scrum_master:
+    count: 1
+    model: sonnet
+    permissions: planner
+
+  engineer:
+    count: 3
+    model: sonnet
+    permissions: engineer
+    max_concurrent: 3
+
+  # Reviewers run on a different harness than the engineers, so they don't share blind spots.
+  tester:
+    count: 1
+    harness: agy
+    permissions: reviewer
+
+  security_engineer:
+    count: 1
+    harness: agy
+    permissions: reviewer
+
+  code_reviewer:
+    count: 0
+    permissions: reviewer

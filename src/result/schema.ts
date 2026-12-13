@@ -18,6 +18,11 @@ export const AgentResultSchema = z.object({
   questions: z.array(z.string()).default([]),
   learnings: z.array(z.string()).default([]),
   follow_ups: z.array(z.object({ title: z.string(), reason: z.string() })).default([]),
+  /** Reviewer roles: pass or fail, with findings. */
+  verdict: z.enum(["pass", "fail"]).optional(),
+  findings: z.array(z.string()).default([]),
+  /** Scrum Master triage: the answer to a blocked story's questions. */
+  answer: z.string().optional(),
 });
 
 export type AgentResult = z.infer<typeof AgentResultSchema>;
@@ -33,4 +38,5 @@ containing exactly one JSON object with these fields:
 - "questions": open questions for the team (may be empty)
 - "learnings": short facts about this repo worth remembering (may be empty)
 - "follow_ups": [{"title": string, "reason": string}] (may be empty)
+Your role instructions may ask for extra fields ("verdict", "findings", "answer"); include them when they do.
 Alternatively write the same object to .mozart-result.json in the working directory.`;
