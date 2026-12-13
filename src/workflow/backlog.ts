@@ -1,0 +1,187 @@
+// Backlog validation and normalisation (docs/04-workflow.md, "Design and Plan" step 4-5).
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse } from "yaml";
+import type { z } from "zod";
+import type { ProjectConfig } from "../config/project.ts";
+import { NEEDS_ALIASES, type Team } from "../config/team.ts";
+import { storyBranch } from "../git/worktree.ts";
+import { byNaturalId, LAYOUT, type Ledger } from "../ledger/ledger.ts";
+import {
+  EpicSchema,
+  SprintSchema,
+  StorySchema,
+  type Epic,
+  type Sprint,
+  type Story,
+} from "../ledger/schemas.ts";
+import { analyzeGraph, conflictRisks } from "../scheduler/waves.ts";
+
+export interface BacklogCheck {
+  stories: Story[];
+  epics: Epic[];
+  errors: string[];
+  /** Overlapping areas without a dependency that the SM accepted. */
+  acceptedRisks: { a: string; b: string; areas: string[] }[];
+  waves: string[][];
+}
+
+function readDir<S extends z.ZodType>(
+  dir: string,
+  schema: S,
+  errors: string[],
+  rel: string,
+): { file: string; value: z.infer<S> }[] {
+  if (!existsSync(dir)) return [];
+  const out: { file: string; value: z.infer<S> }[] = [];
+  for (const f of readdirSync(dir).sort(byNaturalId)) {
+    if (!/\.ya?ml$/.test(f)) {
+      errors.push(`${rel}/${f}: not a .yaml file`);
+      continue;
+    }
+    let raw: unknown;
+    try {
+      raw = parse(readFileSync(join(dir, f), "utf8"));
+    } catch (e) {
+      errors.push(`${rel}/${f}: invalid YAML: ${(e as Error).message.split("\n")[0]}`);
+      continue;
+    }
+    const r = schema.safeParse(raw);
+    if (!r.success) {
+      for (const i of r.error.issues)
+        errors.push(`${rel}/${f}: ${i.path.map(String).join(".") || "(root)"}: ${i.message}`);
+      continue;
+    }
+    out.push({ file: f, value: r.data });
+  }
+  return out;
+}
+
+/** Validates the epics and stories the planning roles wrote. Pure check: writes nothing. */
+export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team): BacklogCheck {
+  const errors: string[] = [];
+  const epicFiles = readDir(ledger.path(LAYOUT.epics), EpicSchema, errors, "backlog/epics");
+  const storyFiles = readDir(ledger.path(LAYOUT.stories), StorySchema, errors, "backlog/stories");
+  const epics = epicFiles.map((e) => e.value);
+  const stories = storyFiles.map((s) => s.value);
+
+  if (!epics.length) errors.push("backlog/epics: no epics");
+  if (!stories.length && !errors.some((e) => e.startsWith("backlog/stories")))
+    errors.push("backlog/stories: no stories");
+
+  for (const { file, value: e } of epicFiles)
+    if (file.replace(/\.ya?ml$/, "") !== e.id)
+      errors.push(`backlog/epics/${file}: file name must be ${e.id}.yaml`);
+
+  const epicIds = new Set(epics.map((e) => e.id));
+  const roles = new Set(team.agents.map((a) => a.role));
+  const max = project.workflow.max_story_points;
+  for (const { file, value: s } of storyFiles) {
+    const where = `backlog/stories/${file}`;
+    if (file.replace(/\.ya?ml$/, "") !== s.id) errors.push(`${where}: file name must be ${s.id}.yaml`);
+    if (s.estimate > max)
+      errors.push(`${where}: estimate ${s.estimate} is over the limit of ${max} points: split the story`);
+    if (s.epic && !epicIds.has(s.epic)) errors.push(`${where}: epic ${s.epic} does not exist`);
+    if (s.depends_on.includes(s.id)) errors.push(`${where}: depends on itself`);
+    for (const n of s.needs) {
+      const role = NEEDS_ALIASES[n] ?? n;
+      if (!roles.has(role) && !NEEDS_ALIASES[n]) errors.push(`${where}: needs "${n}" is not a review role`);
+    }
+    if (!s.roles.every((r) => roles.has(r)))
+      errors.push(`${where}: roles ${s.roles.join(", ")} are not on the team`);
+  }
+
+  const graph = analyzeGraph(stories);
+  for (const d of graph.duplicates) errors.push(`story id ${d} is used more than once`);
+  for (const d of graph.dangling)
+    errors.push(`backlog/stories/${d.story}.yaml: depends_on ${d.missing}, which does not exist`);
+  if (graph.cycle.length)
+    errors.push(`dependency cycle among ${graph.cycle.join(", ")}: remove a dependency`);
+
+  const acceptedRisks: BacklogCheck["acceptedRisks"] = [];
+  const byId = new Map(stories.map((s) => [s.id, s]));
+  for (const r of conflictRisks(stories)) {
+    const accepted =
+      byId.get(r.a)?.accepted_risks.includes(r.b) || byId.get(r.b)?.accepted_risks.includes(r.a);
+    if (accepted) acceptedRisks.push(r);
+    else
+      errors.push(
+        `${r.a} and ${r.b} both touch ${r.areas.join(", ")} with no dependency between them: add one to depends_on, or list each in the other's accepted_risks`,
+      );
+  }
+  return { stories, epics, errors, acceptedRisks, waves: graph.waves };
+}
+
+/**
+ * Prepares validated stories for execution: draft → ready, branch names, review roles resolved to team
+ * role keys (reviews for roles the team has no agent for are dropped with a warning).
+ */
+export function normalizeStories(
+  ledger: Ledger,
+  project: ProjectConfig,
+  team: Team,
+  check: BacklogCheck,
+): string[] {
+  const warnings: string[] = [];
+  const roles = new Set(team.agents.map((a) => a.role));
+  const now = new Date().toISOString();
+  for (const s of check.stories) {
+    const needs: string[] = [];
+    for (const n of s.needs) {
+      const role = NEEDS_ALIASES[n] ?? n;
+      if (roles.has(role)) {
+        if (!needs.includes(role)) needs.push(role);
+      } else warnings.push(`${s.id}: no ${role} on the team, so that review is skipped`);
+    }
+    s.needs = needs;
+    s.branch = storyBranch(s, project.git.branch_prefix);
+    if (s.status === "draft") {
+      s.history.push({ at: now, from: "draft", to: "ready", reason: "backlog validated" });
+      s.status = "ready";
+    }
+    ledger.writeStory(s);
+  }
+  return warnings;
+}
+
+export function planSprint(ledger: Ledger, check: BacklogCheck): Sprint {
+  const ids = check.stories.map((s) => s.id).sort(byNaturalId);
+  const sprint = SprintSchema.parse({
+    id: "sprint-01",
+    stories: ids,
+    waves: check.waves,
+    points: check.stories.reduce((n, s) => n + s.estimate, 0),
+    status: "planned",
+  });
+  ledger.writeSprint(sprint);
+  return sprint;
+}
+
+/** A text view of the plan: waves, dependencies, accepted overlap risks. */
+export function renderPlan(
+  stories: Story[],
+  sprint: Sprint | undefined,
+  acceptedRisks: BacklogCheck["acceptedRisks"] = [],
+): string {
+  const byId = new Map(stories.map((s) => [s.id, s]));
+  const lines: string[] = [];
+  if (sprint)
+    lines.push(
+      `${sprint.id}: ${sprint.stories.length} stories, ${sprint.points} points, ${sprint.waves.length} waves`,
+    );
+  (sprint?.waves ?? []).forEach((wave, i) => {
+    lines.push(`\nWave ${i + 1}${wave.length > 1 ? ` (${wave.length} in parallel)` : ""}`);
+    for (const id of wave) {
+      const s = byId.get(id);
+      if (!s) continue;
+      const deps = s.depends_on.length ? `  ← ${s.depends_on.join(", ")}` : "";
+      const needs = s.needs.length ? `  [${s.needs.join(", ")}]` : "";
+      lines.push(`  ${s.id} (${s.estimate}p, ${s.status}) ${s.title}${deps}${needs}`);
+    }
+  });
+  if (acceptedRisks.length) {
+    lines.push("\nAccepted overlap risks (no dependency):");
+    for (const r of acceptedRisks) lines.push(`  ${r.a} ~ ${r.b}: ${r.areas.join(", ")}`);
+  }
+  return lines.join("\n");
+}

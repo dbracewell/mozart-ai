@@ -27,11 +27,19 @@ export async function runAgent(
   adapter: HarnessAdapter,
   req: RunRequest,
   onEvent?: (ev: HarnessEvent) => void,
+  signal?: AbortSignal,
 ): Promise<AgentRunOutcome> {
   const once = async (r: RunRequest): Promise<RunResult> => {
     const handle = adapter.start(r);
-    for await (const ev of handle.events) onEvent?.(ev);
-    return handle.result;
+    const cancel = () => void handle.cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    try {
+      for await (const ev of handle.events) onEvent?.(ev);
+      return await handle.result;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   };
 
   const snap = req.enforceWrites ? await takeWriteSnapshot(req.cwd) : undefined;

@@ -63,7 +63,7 @@ describe("pm chat", () => {
   it("passes the human's answer and wraps up on /done", async () => {
     const repo = tempRepo();
     const sc = writeScenario(tempDir(), {
-      turns: [ask("What problem?"), { ...writeUp, when: "asked you to wrap up" }],
+      turns: [ask("What problem?"), { ...writeUp, when: "Wrap up now" }],
     });
     const res = await runPmChat({ repo, adapter: new FakeAdapter(sc), ...io(["/done"]) });
     expect(res).toMatchObject({ status: "drafted", turns: 2 });

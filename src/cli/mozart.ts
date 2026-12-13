@@ -2,7 +2,15 @@
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { runPmChat } from "../chat/pm-chat.ts";
-import { loadTeam } from "../config/team.ts";
+import { readFileSync } from "node:fs";
+import { loadTeam, ROLE } from "../config/team.ts";
+import type { HarnessEvent } from "../harness/types.ts";
+import { Ledger } from "../ledger/ledger.ts";
+import type { RunRecord } from "../ledger/schemas.ts";
+import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
+import { approve, type GateName } from "../workflow/gates.ts";
+import { planProject, recheckBacklog } from "../workflow/planning.ts";
+import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { PROFILES } from "../harness/profiles.ts";
 import { getAdapter, probeAll } from "../harness/registry.ts";
@@ -120,13 +128,23 @@ chat
   .option("--harness <id>", "claude-code | agy | fake:<scenario.json>", "claude-code")
   .option("--model <model>")
   .option("--cwd <dir>", "project directory", ".")
+  .option("--brief <file>", "draft from a written brief instead of interviewing")
   .action(async (o) => {
+    const repo = resolve(o.cwd);
+    // Use the team's PM settings when the project is set up and no harness/model was given.
+    let harness: string = o.harness;
+    let model: string | undefined = o.model;
+    if (new Ledger(repo).exists() && o.harness === "claude-code" && !o.model) {
+      const pm = loadTeam(repo).agents.find((a) => a.role === ROLE.pm);
+      if (pm) ({ harness, model } = pm);
+    }
     const res = await runPmChat({
-      repo: resolve(o.cwd),
-      adapter: getAdapter(o.harness),
-      model: o.model,
+      repo,
+      adapter: getAdapter(harness),
+      model,
       input: process.stdin,
       output: process.stdout,
+      brief: o.brief === undefined ? undefined : readFileSync(resolve(o.brief), "utf8"),
     });
     const cost = res.usage.costUsd === undefined ? "cost not reported" : `$${res.usage.costUsd.toFixed(2)}`;
     console.error(
@@ -134,6 +152,58 @@ chat
     );
     if (res.status === "failed") process.exitCode = 1;
   });
+
+program
+  .command("approve")
+  .description("approve a gate: features (G1), design (G2), sprint (G3)")
+  .argument("<gate>", "features | design | sprint")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (gate: string, o: { cwd: string }) => {
+    if (!["features", "design", "sprint"].includes(gate)) throw new Error(`unknown gate "${gate}"`);
+    const { ledger, project } = await loadContext(resolve(o.cwd));
+    console.log(approve(ledger, project, gate as GateName));
+  });
+
+program
+  .command("plan")
+  .description("design (Tech Manager) and backlog (Scrum Master) for the approved features")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--redo <step>", "re-run a step: design | backlog")
+  .option("--check", "re-validate hand-edited backlog files without running agents")
+  .option("--show", "print the current plan")
+  .action(async (o: { cwd: string; redo?: string; check?: boolean; show?: boolean }) => {
+    const repo = resolve(o.cwd);
+    if (o.redo && o.redo !== "design" && o.redo !== "backlog")
+      throw new Error(`--redo takes design or backlog`);
+    const ctx = await loadContext(repo, { probe: !o.show && !o.check, onEvent: progress });
+    if (o.show) {
+      const sprint = ctx.ledger.currentSprint();
+      const check = checkBacklog(ctx.ledger, ctx.project, ctx.team);
+      console.log(
+        renderPlan(ctx.ledger.stories(), sprint, check.acceptedRisks) || "No plan yet: run `mozart plan`.",
+      );
+      return;
+    }
+    ctx.ledger.acquireLock("plan");
+    try {
+      const res = o.check
+        ? recheckBacklog(ctx.rt, ctx.team)
+        : await planProject(ctx.rt, ctx.team, {
+            redo: o.redo as "design" | "backlog" | undefined,
+            log: (l) => console.log(l),
+          });
+      for (const w of res.warnings) console.log(`warning: ${w}`);
+      console.log(res.message);
+      if (res.status === "failed") process.exitCode = 1;
+    } finally {
+      ctx.ledger.releaseLock();
+    }
+  });
+
+function progress(run: RunRecord, ev: HarnessEvent): void {
+  const line = describeEvent(run, ev);
+  if (line && process.env.MOZART_VERBOSE) console.error(line);
+}
 
 program.parseAsync().catch((e: unknown) => {
   console.error(`mozart: ${(e as Error).message}`);

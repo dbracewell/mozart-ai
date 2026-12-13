@@ -7,7 +7,7 @@
 // turn (a counter is kept in <scenario>.turn), or the first turn whose `when` regex matches the prompt.
 // Output is JSON lines in the fake stream format parsed by src/harness/fake.ts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -25,6 +25,11 @@ export type FakeStep =
 export interface FakeTurn {
   /** Regex tested against the prompt. Turns with `when` are picked by match, the rest by counter. */
   when?: string;
+  /**
+   * With `when`: the turn is used at most once, so the next matching invocation falls through to the
+   * next matching turn (scripts retries and repair rounds). Claimed atomically, so parallel runs agree.
+   */
+  once?: boolean;
   steps: FakeStep[];
   /** Final message. Defaults to the concatenated text steps. */
   final?: string;
@@ -42,9 +47,20 @@ function out(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
+function claim(path: string): boolean {
+  try {
+    closeSync(openSync(path, "wx"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function pickTurn(scenarioPath: string, scenario: FakeScenario, prompt: string): FakeTurn {
-  const matched = scenario.turns.find((t) => t.when !== undefined && new RegExp(t.when).test(prompt));
-  if (matched) return matched;
+  for (const [i, t] of scenario.turns.entries()) {
+    if (t.when === undefined || !new RegExp(t.when).test(prompt)) continue;
+    if (!t.once || claim(`${scenarioPath}.once-${i}`)) return t;
+  }
   const plain = scenario.turns.filter((t) => t.when === undefined);
   const counterPath = `${scenarioPath}.turn`;
   const n = existsSync(counterPath) ? Number(readFileSync(counterPath, "utf8")) : 0;

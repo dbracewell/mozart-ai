@@ -8,6 +8,7 @@ import { changedPaths } from "../git/git.ts";
 import { isAllowedWrite, PROFILES } from "../harness/profiles.ts";
 import { runAgent } from "../harness/run.ts";
 import type { HarnessAdapter, Usage } from "../harness/types.ts";
+import { Ledger } from "../ledger/ledger.ts";
 import { rolePrompt } from "../roles.ts";
 
 export const PRODUCT_DIR = ".mozart/product";
@@ -22,6 +23,8 @@ export interface PmChatOptions {
   timeoutSec?: number;
   /** Safety stop on the number of PM turns. */
   maxTurns?: number;
+  /** A written brief: the PM drafts from it without interviewing (non-interactive). */
+  brief?: string;
 }
 
 export interface PmChatResult {
@@ -43,7 +46,7 @@ export function displayText(finalText: string): string {
 const OPENING =
   "Start the product interview. Read the working directory first if it has anything in it, then greet the human briefly and ask your first questions.";
 const WRAP_UP =
-  "The human asked you to wrap up now. Write vision.md and features.md from what you know, marking anything unconfirmed as an open question.";
+  "Wrap up now. Write vision.md, features.md and the project brief from what you know, marking anything unconfirmed as an open question.";
 
 async function snapshot(repo: string): Promise<Set<string>> {
   try {
@@ -64,8 +67,12 @@ export async function runPmChat(o: PmChatOptions): Promise<PmChatResult> {
   const record = (ev: Record<string, unknown>) =>
     appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), ...ev }) + "\n");
 
-  say("Mozart PM chat. Answer the PM's questions. Type /done to have it write up now, /quit to stop.\n");
-  let prompt = OPENING;
+  if (o.brief === undefined)
+    say("Mozart PM chat. Answer the PM's questions. Type /done to have it write up now, /quit to stop.\n");
+  let prompt =
+    o.brief === undefined
+      ? OPENING
+      : `Draft the product from this written brief; do not ask questions.\n\n---\n\n${o.brief.trim()}\n\n---\n\n${WRAP_UP}`;
   let session: string | undefined;
   const maxTurns = o.maxTurns ?? 30;
 
@@ -117,6 +124,9 @@ export async function runPmChat(o: PmChatOptions): Promise<PmChatResult> {
         const missing = PM_FILES.filter((f) => !existsSync(join(o.repo, f)));
         if (!missing.length) {
           record({ type: "features.drafted", files: PM_FILES });
+          const ledger = new Ledger(o.repo);
+          if (ledger.exists())
+            ledger.appendEvent("features.drafted", { data: { turns: turn, brief: o.brief !== undefined } });
           say(`[mozart] Drafted ${PM_FILES.join(" and ")}. Review and edit them, then approve (gate G1).`);
           return { status: "drafted", turns: turn, usage, violations: [...violations] };
         }
@@ -124,6 +134,15 @@ export async function runPmChat(o: PmChatOptions): Promise<PmChatResult> {
         continue;
       }
 
+      if (o.brief !== undefined) {
+        // Non-interactive: the PM asked questions instead of writing. Tell it to wrap up once.
+        if (prompt.startsWith(WRAP_UP)) {
+          const error = "the PM kept asking questions instead of drafting from the brief";
+          return { status: "failed", turns: turn, usage, violations: [...violations], error };
+        }
+        prompt = `${WRAP_UP} Do not ask questions: list them as open questions in features.md.`;
+        continue;
+      }
       o.output.write("> ");
       const next = await lines.next();
       const answer = next.done ? "/quit" : next.value.trim();

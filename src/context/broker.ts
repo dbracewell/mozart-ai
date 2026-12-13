@@ -1,0 +1,243 @@
+// Context broker (docs/05-harness-adapters.md, "Prompt package"): assembles each run's task prompt
+// from the ledger, with a size cap per section so prompts stay focused. The role instructions are sent
+// separately as the system prompt (src/roles.ts).
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ProjectConfig } from "../config/project.ts";
+import { LedgerIndex } from "../ledger/index.ts";
+import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
+import type { Epic, Story, StoryNote } from "../ledger/schemas.ts";
+
+/** Characters per section (roughly 4 characters per token). */
+export const CAPS = {
+  brief: 8_000,
+  design: 12_000,
+  decisions: 4_000,
+  dependencies: 4_000,
+  learnings: 2_000,
+  notes: 10_000,
+  diff: 40_000,
+};
+
+export function cap(text: string, max: number, what = "section"): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n\n[... ${what} truncated: ${text.length - max} more characters]`;
+}
+
+/** The last `max` characters (for logs and test output, where the end matters most). */
+export function capTail(text: string, max: number): string {
+  return text.length <= max
+    ? text
+    : `[... ${text.length - max} earlier characters omitted]\n${text.slice(-max)}`;
+}
+
+function section(title: string, body: string | undefined): string {
+  const b = body?.trim();
+  return b ? `## ${title}\n\n${b}` : "";
+}
+
+const join2 = (parts: string[]): string => parts.filter(Boolean).join("\n\n");
+
+export class ContextBroker {
+  readonly ledger: Ledger;
+  readonly project: ProjectConfig;
+
+  constructor(ledger: Ledger, project: ProjectConfig) {
+    this.ledger = ledger;
+    this.project = project;
+  }
+
+  brief(): string {
+    return cap(
+      this.ledger.readText(LAYOUT.brief) ?? "",
+      Math.min(CAPS.brief, this.project.memory.brief_max_tokens * 4),
+      "brief",
+    );
+  }
+
+  design(): string {
+    return cap(this.ledger.readText(LAYOUT.architecture) ?? "", CAPS.design, "design");
+  }
+
+  /** ADR titles and their Decision paragraph, newest last. */
+  decisions(): string {
+    const dir = this.ledger.path(LAYOUT.decisions);
+    if (!existsSync(dir)) return "";
+    const out: string[] = [];
+    for (const f of readdirSync(dir)
+      .filter((x) => x.endsWith(".md"))
+      .sort()) {
+      const text = readFileSync(join(dir, f), "utf8");
+      const title = text.match(/^#\s+(.+)$/m)?.[1] ?? f;
+      const decision = text.match(/^#+\s*Decision\s*\n+([\s\S]*?)(?=\n#+\s|$)/im)?.[1]?.trim();
+      out.push(`- ${title}${decision ? `: ${decision.replace(/\s+/g, " ").slice(0, 400)}` : ""}`);
+    }
+    return cap(out.join("\n"), CAPS.decisions, "decisions");
+  }
+
+  private epic(id: string | undefined): Epic | undefined {
+    if (!id) return undefined;
+    try {
+      return this.ledger.epics().find((e) => e.id === id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  dependencies(story: Story, all: Story[]): string {
+    const lines = story.depends_on.map((id) => {
+      const d = all.find((s) => s.id === id);
+      if (!d) return `- ${id}`;
+      const files = d.files_changed.length ? ` Files: ${d.files_changed.slice(0, 15).join(", ")}` : "";
+      return `- ${d.id} ${d.title}: ${d.summary ?? "(merged)"}${files}`;
+    });
+    return cap(lines.join("\n"), CAPS.dependencies, "dependencies");
+  }
+
+  learnings(story: Story): string {
+    if (!existsSync(this.ledger.path(LAYOUT.learnings))) return "";
+    const idx = LedgerIndex.open(this.ledger);
+    try {
+      const found = idx.searchLearnings([story.title, ...story.areas, story.epic ?? ""], { limit: 5 });
+      return cap(found.map((l) => `- ${l.text}`).join("\n"), CAPS.learnings, "learnings");
+    } finally {
+      idx.close();
+    }
+  }
+
+  static renderNotes(notes: StoryNote[]): string {
+    const label: Record<StoryNote["kind"], string> = {
+      answer: "Answer to your question",
+      findings: "Reviewer findings to fix",
+      test_failure: "Failing test output",
+      prior_attempt: "Previous attempt",
+      conflict: "Merge conflict",
+      human: "Note from the human",
+    };
+    return cap(
+      notes.map((n) => `### ${label[n.kind]} (${n.at.slice(0, 16)})\n\n${n.text.trim()}`).join("\n\n"),
+      CAPS.notes,
+      "notes",
+    );
+  }
+
+  storyCard(story: Story): string {
+    const epic = this.epic(story.epic);
+    return join2([
+      `# Story ${story.id}: ${story.title}`,
+      epic ? `Epic ${epic.id}: ${epic.title}` : "",
+      section("Description", story.description),
+      section("Acceptance criteria", story.acceptance_criteria.map((a) => `- ${a}`).join("\n")),
+      story.areas.length ? `Expected areas: ${story.areas.join(", ")}` : "",
+    ]);
+  }
+
+  private commandsLine(): string {
+    const c = this.project.commands;
+    return [
+      c.setup ? `- Setup (already run in this worktree): \`${c.setup}\`` : "",
+      c.test
+        ? `- Test command: \`${c.test}\`. Mozart runs it after you finish; the story fails if it does not pass.`
+        : "",
+      c.build ? `- Build: \`${c.build}\`` : "",
+      c.lint ? `- Lint: \`${c.lint}\`` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  /** Full prompt for an engineer starting (or restarting without a session) on a story. */
+  implement(story: Story, all: Story[]): string {
+    return join2([
+      this.storyCard(story),
+      section(
+        "Working agreement",
+        [
+          `- You are in a git worktree on branch \`${story.branch ?? ""}\`, created from the integration branch with all dependencies merged.`,
+          `- Commit messages start with \`${story.id}:\`.`,
+          this.commandsLine(),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      ),
+      section("Project brief", this.brief()),
+      section("Design (from .mozart/design/architecture.md)", this.design()),
+      section("Decisions", this.decisions()),
+      section("Already merged dependencies", this.dependencies(story, all)),
+      section("Learnings from earlier stories", this.learnings(story)),
+      section("Notes from earlier attempts", ContextBroker.renderNotes(story.notes)),
+      "Implement the story now. Finish with the result block.",
+    ]);
+  }
+
+  /** Prompt for a resumed engineer session: it already has the story, so only what is new. */
+  followUp(story: Story, notes: StoryNote[]): string {
+    return join2([
+      `Story ${story.id} needs more work. Address the following, commit with the \`${story.id}:\` prefix, and finish with a new result block.`,
+      ContextBroker.renderNotes(notes),
+      this.project.commands.test ? `Mozart will run \`${this.project.commands.test}\` again afterwards.` : "",
+    ]);
+  }
+
+  review(story: Story, role: string, diff: string, stat: string): string {
+    return join2([
+      this.storyCard(story),
+      section("Engineer's summary", story.summary),
+      section("Commands", this.commandsLine()),
+      section("Project brief", this.brief()),
+      section(
+        "Change (diff against the integration branch)",
+        `${stat.trim()}\n\n\`\`\`diff\n${cap(diff, CAPS.diff, "diff")}\n\`\`\``,
+      ),
+      `Review this story as the ${role.replaceAll("_", " ")}. Finish with the result block including "verdict" and "findings".`,
+    ]);
+  }
+
+  triage(story: Story): string {
+    return join2([
+      `An engineer working on story ${story.id} is blocked and asked:`,
+      story.questions.map((q) => `- ${q}`).join("\n"),
+      this.storyCard(story),
+      section(
+        "Where to look",
+        `The planning files are in ${MOZART_DIR}/product/ (features, decisions) and ${MOZART_DIR}/design/. The code is in this repository.`,
+      ),
+      'Answer in the result block\'s "answer" field with status "done", or reply with status "needs_input" if only the human can decide.',
+    ]);
+  }
+
+  conflict(story: Story, basePrompt: string): string {
+    return join2([
+      basePrompt,
+      section("Project brief", this.brief()),
+      `Commit nothing; Mozart commits the resolution as \`${story.id}: resolve conflicts\`.`,
+    ]);
+  }
+
+  designTask(): string {
+    const c = this.project.commands;
+    return join2([
+      `Project: ${this.project.project}.`,
+      "The human approved the features in .mozart/product/features.md. Write the technical design, ADRs, epics and .mozart/design/commands.yaml as your instructions describe.",
+      c.test
+        ? `The project's configured test command is \`${c.test}\`; keep it unless the design needs a different one.`
+        : "No test command is configured yet: choose one in commands.yaml.",
+    ]);
+  }
+
+  backlogTask(reviewRoles: string[]): string {
+    return join2([
+      `Project: ${this.project.project}. Write the backlog for all epics in .mozart/backlog/epics/.`,
+      `- Story estimates must be at most ${this.project.workflow.max_story_points} points.`,
+      `- Review roles available for \`needs\`: ${reviewRoles.length ? reviewRoles.join(", ") : "none (leave needs empty)"}.`,
+      `- Number stories S-001, S-002, ... and write one file per story in .mozart/backlog/stories/.`,
+    ]);
+  }
+
+  backlogRepair(errors: string[]): string {
+    return join2([
+      "Mozart validated the backlog and found these problems. Fix exactly these (edit or rewrite the story files), then reply with a new result block:",
+      errors.map((e) => `- ${e}`).join("\n"),
+    ]);
+  }
+}
