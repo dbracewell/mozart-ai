@@ -61,6 +61,8 @@ Also in Phase 2: the Phase 1 exit findings (SM triage, permission requests, foll
 - E20 `mozart-memory` MCP server (read-mostly).
 - E21 Retro automation and prompt tuning loop.
 
+**Done 2026-12-13:** learnings tagged by story, epic and areas, scrubbed and checked for near-duplicates, retired by the retro when stale; a repo map from git objects (E18); FTS5 retrieval over the whole ledger, with a "From the project's memory" section in engineer and backlog prompts, `mozart search` and a search box in the dashboard's Memory page; embeddings deferred (E19, D7); the `mozart-memory` MCP server for Claude Code runs (E20); prompt notes proposed by the retro, approved by the human, appended to the role's system prompt for this project (E21). The Phase 3 findings were done first (focused CI logs, cancelled stories' PRs closed, `init` merging into integration). Exit run: sprint 4 of the TODO app on GitHub, 5 stories at 100% first pass with one low finding, a prompt note approved; two Mozart failures found and fixed (engineers could not delete files; a squash-merged promote made the next promote PR conflict). See the [Phase 4 exit report](spikes/phase-4-exit.md).
+
 ## Phase 5 - Breadth (ongoing)
 
 - More harnesses (Codex CLI, Gemini CLI, Aider, OpenCode, ...).

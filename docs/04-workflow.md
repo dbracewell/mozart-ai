@@ -83,6 +83,7 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - PM produces a status report at sprint end, at milestones, on request, or on escalation. It covers progress vs. plan, demos/what changed, risks, decisions needed, cost.
 - SM runs a retro: what failed, why, what to change (prompts, story size, dependencies). Learnings go to memory.
   - Phase 2: when a sprint is done the engine runs the SM retro (run kind `retro`, `workflow.retro`, default on). The SM accepts, merges or rejects each pending learning with a reason, writes `.mozart/reports/<sprint>-retro.md`, and proposes prompt changes as text only (never applied). The human can still accept or reject learnings (`mozart learnings`, or the dashboard).
+  - Phase 4: the retro also sees each pending learning's near-duplicate, the accepted learnings for the sprint's areas with how many prompts they reached, and the prompt notes approved so far next to every sprint's numbers. It retires stale learnings, proposes **prompt notes** (one or two sentences for one role) and retires notes that did not help. Notes wait for the human in the Memory page and Needs you; an approved one is appended to that role's system prompt for this project (see 08). `mozart retro --sprint <id>` runs a retro again.
 - The PM proposes the next sprint scope to the human; loop to Phase 2 (or Phase 1 for new features).
 
 ## Story state machine

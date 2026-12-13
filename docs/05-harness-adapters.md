@@ -79,7 +79,7 @@ Where a harness cannot restrict writes precisely, Mozart enforces after the fact
 2. **Project brief** (`memory/project-brief.md`): always included, kept short (≤ 2k tokens).
 3. **Task:** story YAML, acceptance criteria, linked design and ADR excerpts.
 4. **Dependency context:** summaries of merged dependency stories (what they added, key files).
-5. **Relevant memory:** top-k learnings and decisions retrieved for this story (see 08).
+5. **Relevant memory:** "From the project's memory" (learnings, review findings on related stories, similar finished stories) and the repository map, retrieved for this story (see 08). The items used are recorded in `runs/R-*/context.json`.
 6. **Prior attempts:** for retries/fix runs, previous result and reviewer findings.
 7. **Conventions:** existing `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` in repo are respected natively by harnesses; Mozart can generate them from the project brief so every harness gets the same baseline.
 
@@ -124,6 +124,12 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
 
 - **agy's sandbox cannot allow loopback sockets.** In `auto --sandbox` mode, `node` listening on 127.0.0.1 fails with `EPERM` (reproduced with a one-line probe). `--settings` accepts only known `settings.json` keys. The only sandbox ones are `enableTerminalSandbox` and `sandboxProxy` (an HTTP proxy for outbound requests), and neither permits a local listener. The binary has an internal `sandbox_allow_network` user setting, but `--settings` rejects it. Running without `--sandbox` would leave `auto` mode with no command checks, so Mozart keeps the sandbox. Tests that start a local server must run in a role on Claude Code (the tester, by default) or be marked as unrunnable in the review. Security reviews on agy read the code and run the other tests.
 - **Tool advice for every role.** Every system prompt now says to write files with Write/Edit (not heredocs, `echo >`, `sed -i`), to read with the read tools, and not to `cd` (`TOOL_ADVICE` in `src/roles.ts`). These are the forms both harnesses' checks refused in the Phase 2 exit run.
+
+## Phase 4 notes (observed 2026-12-13)
+
+- **MCP for Claude Code runs.** Claude Code 2.1.346 takes `--mcp-config <file>` and `--strict-mcp-config` in print mode; with the second, only the servers in that file load, so the user's own MCP servers stay out of agent runs. Tools are named `mcp__<server>__<tool>`, and `--allowedTools mcp__mozart-memory` allows all of a server's tools. Mozart writes `runs/<id>/mcp.json` per run (the server gets `MOZART_RUN_ID` in its env) and sets `RunRequest.mcpConfig`. The server answers the protocol version the client sends.
+- **agy has only a global MCP config** (`agy mcp`), with no per-run flag, so agy runs get no MCP server and keep the assembled context.
+- **Engineers' git commands** now include `git rm` and `git mv` (`GIT_COMMANDS`). Without them a story that only deletes files stopped to ask for permission. The write check diffs with `--no-renames`, so a rename is seen as its delete and its add.
 
 ## Phase 2 notes (observed 2026-12-13)
 

@@ -10,7 +10,7 @@
 | D4 | Commit `.mozart/` to the repo? | Commit all / commit plan only / keep outside repo | **Commit plan and memory**, gitignore SQLite and raw transcripts | **Decided 2026-12-12: commit plan and memory**; gitignore `index.sqlite` and `runs/*/transcript.jsonl` |
 | D5 | Merge target | `mozart/integration` branch vs. `main` directly | **Integration branch**; human promotes to main | **Decided 2026-12-12: `mozart/integration`**; human promotes to main |
 | D6 | Autonomy level default | Gate everything / gates G1+G3 only / auto | **G1 + G3 required**, G2 for high-risk, PR review off | **Decided 2026-12-12: G1 + G3 required**, G2 for high-risk, PR review off |
-| D7 | Shared memory approach | See 08 | **Curated files + FTS in v1**, embeddings and MCP later | Proposed |
+| D7 | Shared memory approach | See 08 | **Curated files + FTS in v1**, embeddings and MCP later | **Decided 2026-12-13: curated files + SQLite FTS5 over the whole ledger, no embeddings** (behind a `SearchBackend` interface for later); a read-mostly `mozart-memory` MCP server for Claude Code runs only (agy has no per-run MCP config); prompt notes approved by the human per project |
 | D8 | Agent isolation | Worktrees only / containers per worktree | **Worktrees + harness sandbox** in v1; containers Phase 5 | Proposed |
 | D9 | Planning-role harness | Any harness in plan mode vs. direct model API | **Harness CLI** to honor "everything via CLI"; revisit if planning quality/cost suffers | Proposed |
 | D10 | Name and license | — | Keep "Mozart"; choose license (MIT/Apache-2.0) if open-sourcing | Open |

@@ -26,6 +26,7 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 | **Costs** | Tokens and $ by role, harness, story, sprint; budget remaining. |
 | **PM chat** | Conversation with the PM; the PM can answer "where are we?" from the ledger. |
 | **Docs** | Rendered vision, features, designs, ADRs. |
+| **Memory** | (Phase 4, was Learnings) Search over the project's memory; the retro's prompt notes to edit, approve, reject or retire; follow-ups; pending learnings. Needs you shows how many prompt notes wait. |
 
 Suggested stack (TypeScript, decision D1): React + Vite front end, a small HTTP server in the daemon, Mermaid or React Flow (ELK layout) for the DAG, a lightweight chart library for burndown and costs. Read-only by default; write actions (approve, answer, pause, cancel) go through the same command API as the CLI.
 

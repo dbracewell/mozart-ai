@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints) and 3 (cloud git: stories merge through forge PRs) are built; Phase 4 (memory and quality) is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md`, `phase-2-exit.md`, `phase-3-exit.md`).
+Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints), 3 (cloud git: stories merge through forge PRs) and 4 (memory: retrieval, the `mozart-memory` MCP server, prompt notes) are built; Phase 5 (breadth) is next (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md` to `phase-4-exit.md`).
 
 ## Commands
 
@@ -19,7 +19,7 @@ npm run lint                   # eslint + prettier --check (npm run format to fi
 npm run test:contract          # real claude/agy CLIs; costs money/quota; opt-in via MOZART_CONTRACT=1
 npm run spike:harness          # Phase 0 reliability spike (real runs; flags --runs --harness --budget)
 npm run spike:merge            # Phase 0 parallel worktree + merge spike (real runs)
-node src/cli/mozart.ts --help  # init, chat pm, approve, plan, run, serve, answer/allow/retry/cancel, status, board, report
+node src/cli/mozart.ts --help  # init, chat pm, approve, plan, run, serve, answer/allow/retry/cancel, status, board, report, search, retro, prompt-notes, prompt show
 node bin/mozart-demo.ts <dir> [--forge]  # a fake-harness demo project for the dashboard (then `mozart serve --cwd <dir>`); --forge merges through a fake GitHub
 ```
 
@@ -37,6 +37,7 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 - **Workflow** (`src/workflow/`): `planning.ts` (TM design, SM backlog, validation in `backlog.ts` with repair rounds), `gates.ts` (G1–G3 derived from events), `engine.ts` (`mozart run`: next action per story from its status; serial merge queue; budgets; rate-limit backoff; crash recovery), `human.ts` (answer/retry/cancel). Every agent run goes through `runRole` (`runner.ts`), which records the run and enforces writes. Prompts are assembled by `src/context/broker.ts` (capped sections). `src/report/` computes metrics; agents only write narrative around them.
 - Role prompts are in `prompts/*.md`; `src/roles.ts` appends the result contract to them.
 - **Git providers** (`src/git/providers/`): `GitProvider` (`types.ts`) for a forge CLI, called through one injected `Exec` with no shell (bodies go through `--body-file` where the CLI has one). `github.ts` (gh) is tested against GitHub; `gitlab.ts` (glab) and `gitea.ts` (everything through `tea api`) only against the fake forge. `createProvider` returns undefined for `git.provider: local`, which keeps the local merge. With a forge, `merge()` in the engine runs `cloudMerge` (`src/workflow/cloud-merge.ts`): rebase and test locally, push with a lease, open/update the story's PR into the remote integration branch, poll CI (and a human review if configured), merge through the CLI, fast-forward the local integration branch. `s.pr` holds the PR state; a stopped engine resumes on the same PR. At sprint end it opens the promote PR (integration → main), which only the human merges. With `git.mirror_issues`, `src/workflow/mirror.ts` keeps one issue per story (one-way, serial queue).
+- **Memory** (`src/memory/`, doc 08): `search.ts` (the documents indexed from the ledger, kind weights, FTS query building; the `docs` FTS5 table lives in `src/ledger/index.ts`), `repo-map.ts` (files and exported symbols from git objects of the integration branch, cached in `.mozart/cache/`), `learnings.ts` (tags, near-duplicates), `prompt-notes.ts` (approved notes appended to a role's system prompt by `composeSystemPrompt` in `runner.ts`), `mcp.ts` (the `mozart-memory` MCP server, hand-written JSON-RPC over stdio; `bin/mozart-memory-mcp.ts`). The broker records the memory items each prompt used; the runner writes them to `runs/R-*/context.json`. Claude Code runs get a per-run `mcp.json` (`--mcp-config --strict-mcp-config`) when `memory.mcp` is on; agy runs never do.
 - **Server** (`src/server/`): `serve.ts` (`Serve`: HTTP API, commands, the engine loop that waits for a wake, CLI forwarding through the lock file's port and token), `state.ts` (the dashboard's projections), `stream.ts` (SSE: tails `events.jsonl`, the live runs' `activity.jsonl`, the PM chat log), `static.ts` (type-stripped `web/` and the vendor import map). The PM conversation (`src/chat/pm-conversation.ts`) is shared by `chat pm` and the dashboard; `src/notify.ts` sends desktop and webhook notifications.
 
 ## Web client (`web/`)

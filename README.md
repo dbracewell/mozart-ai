@@ -2,7 +2,7 @@
 
 > An orchestrator that conducts a team of AI agents through the software development lifecycle, driving existing coding harnesses (Claude Code, Codex CLI, Gemini CLI, ...) through their command lines.
 
-Status: **Phase 3 (cloud git) done** (December 2026). `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. `mozart serve` runs the same loop from a local dashboard: a PM chat to steer the product, approvals, live board, plan graph and activity, costs and burndown, across several sprints, with desktop and webhook notifications. With `git.provider: github`, each story merges through a pull request: CI failures go back to the engineer, and each sprint ends with a promote PR that only the human merges (GitLab and Gitea adapters exist, tested on fakes). See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1](docs/spikes/phase-1-exit.md), [Phase 2](docs/spikes/phase-2-exit.md) and [Phase 3](docs/spikes/phase-3-exit.md) exit reports. Phase 4 (memory and quality) is next.
+Status: **Phase 4 (memory and quality) done** (December 2026). `mozart init → chat pm → plan → run → report` takes a brief to merged, tested code on a local integration branch, with Claude Code and agy agents working in parallel worktrees. `mozart serve` runs the same loop from a local dashboard: a PM chat to steer the product, approvals, live board, plan graph and activity, costs and burndown, across several sprints, with desktop and webhook notifications. With `git.provider: github`, each story merges through a pull request: CI failures go back to the engineer, and each sprint ends with a promote PR that only the human merges (GitLab and Gitea adapters exist, tested on fakes). Agents work from the project's memory: engineer prompts carry the learnings, review findings and similar stories for their areas plus a repo map, Claude Code runs can query it through the `mozart-memory` MCP server, and the retro proposes per-role prompt notes that the human approves. See the [Phase 0 spike report](docs/spikes/phase-0-report.md) and the [Phase 1](docs/spikes/phase-1-exit.md), [Phase 2](docs/spikes/phase-2-exit.md), [Phase 3](docs/spikes/phase-3-exit.md) and [Phase 4](docs/spikes/phase-4-exit.md) exit reports. Phase 5 (breadth) is next.
 
 ## Documents
 
@@ -15,13 +15,14 @@ Status: **Phase 3 (cloud git) done** (December 2026). `mozart init → chat pm �
 | 05 | [Harness adapters](docs/05-harness-adapters.md) | How Mozart drives AI harnesses through their CLIs |
 | 06 | [Git and providers](docs/06-git-providers.md) | Local git, worktrees, GitHub / GitLab / Gitea via CLI |
 | 07 | [Visualization and reporting](docs/07-visualization-reporting.md) | Dashboard, board, dependency graph, PM status reports |
-| 08 | [Shared memory](docs/08-shared-memory.md) | Evaluation of shared agent memory and a recommendation |
+| 08 | [Shared memory](docs/08-shared-memory.md) | Shared agent memory: the options, and what was built (retrieval, MCP, prompt notes) |
 | 09 | [Roadmap and backlog](docs/09-roadmap-backlog.md) | Phased plan and initial epics/stories for building Mozart |
 | 10 | [Decisions and assumptions](docs/10-decisions-assumptions.md) | Open decisions for David, assumptions made, risks |
 | — | [Phase 0 spike report](docs/spikes/phase-0-report.md) | What the spikes measured, go/no-go, what Phase 1 changes |
 | — | [Phase 1 exit report](docs/spikes/phase-1-exit.md) | The sample-app build: numbers, interventions, what Phase 2 changes |
 | — | [Phase 2 exit report](docs/spikes/phase-2-exit.md) | Sprint 2 from the dashboard: what it showed and missed, what Phase 3 changes |
 | — | [Phase 3 exit report](docs/spikes/phase-3-exit.md) | Sprint 3 through GitHub pull requests: CI fix loop, promote PR, two Mozart failures |
+| — | [Phase 4 exit report](docs/spikes/phase-4-exit.md) | Sprint 4 with the project's memory: what agents used, prompt notes, two Mozart failures |
 
 Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
 

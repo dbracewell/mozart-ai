@@ -56,7 +56,7 @@
 | **Harness adapters** | Uniform interface over each harness CLI (see 05) |
 | **Workspace manager** | Worktree lifecycle, branch naming, merge queue, conflict detection |
 | **Git providers** | `local`, `github` (gh), `gitlab` (glab), `gitea` (tea) (see 06). Phase 3: `src/git/providers/` (one `exec` with no shell; GitHub tested for real, GitLab and Gitea against the fake forge); the cloud merge in `src/workflow/cloud-merge.ts`; issue mirroring in `src/workflow/mirror.ts` |
-| **Ledger and memory** | Persisted state, artifacts, event log, search index (see 08) |
+| **Ledger and memory** | Persisted state, artifacts, event log, search index (see 08). Phase 4: retrieval over the whole ledger (`src/memory/search.ts`, the `docs` FTS5 table in `src/ledger/index.ts`), the repo map (`src/memory/repo-map.ts`), prompt notes (`src/memory/prompt-notes.ts`), and the `mozart-memory` MCP server for Claude Code runs (`src/memory/mcp.ts`, `bin/mozart-memory-mcp.ts`) |
 
 ## Project layout on disk
 
@@ -79,12 +79,17 @@
     memory/
       project-brief.md      # always-loaded summary, kept current by PM/TM
       glossary.md
-      learnings.jsonl       # facts/lessons agents recorded
+      learnings.jsonl       # facts/lessons agents recorded; the retro decides them
+      prompt-notes.yaml     # (Phase 4) per-role notes the human approved
+    cache/
+      repo-map.json         # (Phase 4) derived, gitignored; keyed by the integration head
     runs/
       R-000123/             # one dir per agent run
         prompt.md
         transcript.jsonl    # raw harness stream
         result.json         # normalized result
+        context.json        # (Phase 4) memory items and prompt notes this prompt used
+        mcp.json, mcp.jsonl # (Phase 4) the run's MCP config and the memory server's call log
     reports/
       2026-12-20-status.md
     events.jsonl            # append-only event log
@@ -147,11 +152,15 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 | `mozart serve [--port 4600] [--open] [--read-only]` | (Phase 2) the dashboard and the engine in one process |
 | `mozart init --provider github\|gitlab\|gitea` | (Phase 3) merge through a forge: sets `git.provider` and runs the remote check |
 | `mozart remote check` | (Phase 3) the forge CLI is installed and signed in, the remote exists; pushes `main` and the integration branch if missing |
+| `mozart search <query> [--kind k] [--limit n]` | (Phase 4) search the project's memory: learnings, findings, stories, decisions, design, files |
+| `mozart retro [--sprint id]` | (Phase 4) run a finished sprint's retro again |
+| `mozart prompt-notes [--approve\|--reject\|--retire ids]` | (Phase 4) the retro's prompt notes; forwarded to `serve` when it runs |
+| `mozart prompt show <role>` | (Phase 4) a role's assembled system prompt, with this project's approved notes |
 
 **Phase 2: `mozart serve`.** One long-running process per project serves the dashboard on `127.0.0.1` and runs the engine whenever there is work. When the engine stops (done, needs the human, budget), the loop waits for a wake: a dashboard command, or a change under `.mozart/backlog`. Pause and resume map to `engine.stop()` and the next wake.
 
 - **Lock and forwarding.** `serve` writes `{pid, command: "serve", port, token}` into `.mozart/lock`. While it holds the lock, `approve`, `answer`, `allow`, `retry`, `cancel` and `plan` in a terminal POST to its API instead of failing. `serve --read-only` attaches to a ledger that a `mozart run` in another terminal drives.
-- **HTTP API** (`src/server/serve.ts`). `GET /api/state` (gates, sprint, stories, needs-you, metrics, the engine's state: the same projections as the CLI), `/api/stories/S-x` (history, runs, reviews, diff against integration), `/api/runs[/R-x]` (record and activity), `/api/events`, `/api/activity`, `/api/docs/*` (whitelisted, no traversal), `/api/learnings`, `/api/follow-ups`, `/api/chat`. Commands are `POST /api/<command>`: approve, answer, allow, retry, cancel, pause, resume, plan, learnings, follow-ups, chat, chat-reset. Each records a `human.command` event. They need the per-server token in `x-mozart-token` (CSRF), and every request's `Host` must be the loopback address (DNS rebinding). Read-only mode refuses them.
+- **HTTP API** (`src/server/serve.ts`). `GET /api/state` (gates, sprint, stories, needs-you, metrics, the engine's state: the same projections as the CLI), `/api/stories/S-x` (history, runs, reviews, diff against integration), `/api/runs[/R-x]` (record and activity), `/api/events`, `/api/activity`, `/api/docs/*` (whitelisted, no traversal), `/api/learnings`, `/api/follow-ups`, `/api/prompt-notes`, `/api/search?q=&kind=&limit=`, `/api/chat`. Commands are `POST /api/<command>`: approve, answer, allow, retry, cancel, pause, resume, plan, learnings, prompt-notes, follow-ups, chat, chat-reset. Each records a `human.command` event. They need the per-server token in `x-mozart-token` (CSRF), and every request's `Host` must be the loopback address (DNS rebinding). Read-only mode refuses them.
 - **Live stream.** `GET /api/stream` is server-sent events: new `events.jsonl` lines, the live runs' `activity.jsonl`, PM chat messages and the engine's state, tailed by offset with a short poll, so serve and read-only mode work the same.
 - **Static client.** `web/` is TypeScript (Preact + htm, no bundler). The server strips types per file with `module.stripTypeScriptTypes` (cached by mtime) and maps `/vendor/*` to `node_modules` through an import map.
 - **Notifications** (`src/notify.ts`, `notifications:` in `project.yaml`): desktop (osascript / notify-send) and a Slack/Discord-compatible webhook, for pending gates, stories that need the human, budget stops, finished sprints and reports, once each.
@@ -173,6 +182,8 @@ Every agent run receives a prompt package and must return a **result block** (Mo
   "follow_ups": [{"title": "...", "reason": "..."}]
 }
 ```
+
+The SM's retro adds `decisions` on learnings (accept, reject, retire), `prompt_notes` and `retire_notes` (see 08).
 
 Mozart validates this against a schema; if missing or invalid it runs one repair turn, then marks the run failed.
 
