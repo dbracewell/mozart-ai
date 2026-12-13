@@ -21,10 +21,12 @@ describe("docker isolation", () => {
         project: { execution: { isolation: "docker", harnesses: ["fake"], image: "mozart-no-such-image:0" } },
       },
     );
+    const wt = join(p.repo, ".worktrees/S-001");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "mozart/S-001-x", wt], { cwd: p.repo });
     const out = await runRole(p.rt, {
       kind: "implement",
       agent: firstAgent(p.team, ROLE.engineer),
-      cwd: p.repo,
+      cwd: wt,
       prompt: "# Story S-001: x",
     });
     expect(out.result.outcome).toBe("failed");
@@ -32,7 +34,24 @@ describe("docker isolation", () => {
     expect(out.record.reason).toMatch(
       /^docker isolation: (image mozart-no-such-image:0 not found|docker is not installed|the Docker daemon)/,
     );
-    expect(existsSync(join(p.repo, "ran-on-host.txt"))).toBe(false);
+    expect(existsSync(join(wt, "ran-on-host.txt"))).toBe(false);
+  });
+
+  it("keeps runs in the main repository (planning, triage) on the host", async () => {
+    const p = await fakeProject(
+      { turns: [{ steps: [], final: RESULT_DONE() }] },
+      {
+        project: { execution: { isolation: "docker", harnesses: ["fake"], image: "mozart-no-such-image:0" } },
+      },
+    );
+    const out = await runRole(p.rt, {
+      kind: "backlog",
+      agent: firstAgent(p.team, ROLE.sm),
+      cwd: p.repo,
+      prompt: "x",
+    });
+    expect(out.result.outcome).toBe("completed");
+    expect(out.record.isolation).toBeUndefined();
   });
 
   it("runs on the host for harnesses not listed", async () => {

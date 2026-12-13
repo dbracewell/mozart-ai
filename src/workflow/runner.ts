@@ -6,7 +6,7 @@ import { MCP_SERVER_NAME, PROPOSED_LEARNINGS } from "../memory/mcp.ts";
 import { learningTags } from "../memory/learnings.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ActivityLog } from "./activity.ts";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { Agent } from "../config/team.ts";
 import type { ProjectConfig } from "../config/project.ts";
 import { runAgent, type AgentRunOutcome } from "../harness/run.ts";
@@ -110,7 +110,7 @@ export async function runRole(rt: Runtime, spec: RoleRun): Promise<RoleRunResult
   mkdirSync(tmp, { recursive: true });
   const activity = new ActivityLog(join(dir, "activity.jsonl"));
   const adapter = rt.adapterFor(spec.agent.harness);
-  const iso = await isolation(rt, adapter.id, id);
+  const iso = await isolation(rt, adapter.id, id, spec.cwd);
   if (iso) record.isolation = "docker";
   const mcpConfig = memoryServerConfig(rt, spec, dir, id, !!iso);
   const notes = notesFor(ledger, spec.agent.role);
@@ -225,9 +225,17 @@ async function cachedDockerStatus(image: string): Promise<DockerStatus> {
  * Docker isolation for this run (execution.isolation), or undefined to run on the host. A run that
  * should be isolated but cannot be is refused, never moved to the host.
  */
-async function isolation(rt: Runtime, harness: string, runId: string): Promise<Isolation | undefined> {
+async function isolation(
+  rt: Runtime,
+  harness: string,
+  runId: string,
+  cwd: string,
+): Promise<Isolation | undefined> {
   const ex = rt.project.execution;
   if (ex.isolation !== "docker" || !ex.harnesses.includes(harness)) return undefined;
+  // Isolation is per story worktree: planning and triage runs work in the main repository, where they
+  // write the ledger, and stay on the host.
+  if (resolve(cwd) === resolve(rt.ledger.repo)) return undefined;
   const status = await cachedDockerStatus(ex.image);
   if (!status.ok) return { error: `docker isolation: ${status.reason}` };
   const env: Record<string, string> = {};

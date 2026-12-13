@@ -212,7 +212,7 @@ By default agent runs execute on the host, confined by each harness's own permis
   - **Codex:** a copy of `~/.codex/auth.json` in the per-run home (`~/.cache/mozart/homes/run-*`, mode 0700), which lives outside the ledger and is deleted after the run. It is under `$HOME` because Docker VMs such as Colima share only `$HOME` with containers.
   - **Elsewhere:** the host's git identity is passed to the container.
 - **Harness sandboxes.** Codex runs with `danger-full-access` in a container: the container is the sandbox, and Codex's own would keep `.git` read-only.
-- **What stays on the host.** agy has no Linux CLI, and OpenCode 2.x keeps its sign-in in a database, so both stay on the host. The write check, the tests Mozart runs and the merge queue also run on the host.
+- **What stays on the host.** Runs in the main repository (PM, TM, SM, triage) stay on the host: they write the ledger, and isolation is per story worktree. agy has no Linux CLI, and OpenCode 2.x keeps its sign-in in a database, so both stay on the host. The write check, the tests Mozart runs and the merge queue also run on the host.
 - **Stopping.** Stopping a run (timeout, stall, budget, cancel) also runs `docker rm -f mozart-<run>`, because killing the docker client does not stop the container.
 - **Failures.** A run that should be isolated but cannot be (no daemon, no image, no token) is refused with the reason (`docker isolation: …`) and never moved to the host. The run record has `isolation: docker`.
 - **Checking readiness.** `mozart probe` shows whether Docker is ready: the daemon, the image and the token (presence only).
