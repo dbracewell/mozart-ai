@@ -180,3 +180,27 @@ describe("html templates", () => {
     expect(normalizeTemplate(["them.\n   <a>x</a>"])).toEqual(["them. <a>x</a>"]);
   });
 });
+
+describe("activity text", () => {
+  it("drops the result block and shortens worktree paths", async () => {
+    const { activityText } = await import("../../web/lib/events.ts");
+    expect(
+      activityText("message", 'Done, tests pass.\n\n```json\n{ "status": "done", "summary": "x" }\n```'),
+    ).toBe("Done, tests pass.");
+    expect(activityText("message", '```json\n{"status":"done"}\n```')).toBe("(result block)");
+    expect(activityText("message", "Here is data:\n```json\n[1, 2]\n```")).toContain("[1, 2]");
+    expect(activityText("tool", "Read: /home/u/app/.worktrees/S-015/src/store.js")).toBe(
+      "Read: src/store.js",
+    );
+    expect(activityText("tool", "Bash: cat '/a/b/.worktrees/S-1/x' && ls")).toBe("Bash: cat 'x' && ls");
+  });
+});
+
+describe("tool summaries", () => {
+  it("reads Claude Code and agy argument names", async () => {
+    const { summarizeToolInput } = await import("../../src/workflow/activity.ts");
+    expect(summarizeToolInput("Bash", { command: "npm test" })).toBe("Bash: npm test");
+    expect(summarizeToolInput("run_command", { CommandLine: "npm test" })).toBe("run_command: npm test");
+    expect(summarizeToolInput("read_file", { Path: "/r/src/a.js" })).toBe("read_file: /r/src/a.js");
+  });
+});

@@ -1,10 +1,10 @@
 // Live feed: agent messages, tool calls and file changes as they happen, with ledger events.
 import { useState } from "preact/hooks";
 import { clock } from "../lib/format.ts";
-import { describeEvent } from "../lib/events.ts";
+import { activityText, describeEvent } from "../lib/events.ts";
 import type { ActivityLine } from "../lib/types.ts";
 import { useStore } from "../store.ts";
-import { Empty, html, StoryLink } from "../ui.ts";
+import { Empty, html, Markdown, StoryLink } from "../ui.ts";
 
 const ICON: Record<string, string> = { message: "💬", tool: "›", file: "✎", error: "!" };
 
@@ -13,7 +13,9 @@ function Line({ a }: { a: ActivityLine }) {
     <time>${clock(a.at)}</time>
     <span class="who">${a.agent ?? ""}${a.story ? html` · <${StoryLink} id=${a.story} />` : null}</span>
     <span class="ic" aria-hidden="true">${ICON[a.type] ?? "·"}</span>
-    <span class="txt">${a.text}</span>
+    <span class="txt"
+      >${a.type === "message" ? html`<${Markdown} text=${activityText(a.type, a.text)} />` : activityText(a.type, a.text)}</span
+    >
     ${a.run ? html`<a class="run-link" href=${`#/run/${a.run}`}>${a.run}</a>` : null}
   </li>`;
 }

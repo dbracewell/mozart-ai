@@ -1208,3 +1208,25 @@ svg.chart {
   padding: 8px 12px;
   border-radius: 6px;
 }
+
+/* Agent messages in the activity feed: Markdown, kept compact. */
+.act-message .txt {
+  white-space: normal;
+}
+.act .md > :first-child {
+  margin-top: 0;
+}
+.act .md > :last-child {
+  margin-bottom: 0;
+}
+.act .md p,
+.act .md ul,
+.act .md ol {
+  margin: 0 0 6px;
+}
+.act .md h1,
+.act .md h2,
+.act .md h3 {
+  font-size: inherit;
+  margin: 6px 0 4px;
+}

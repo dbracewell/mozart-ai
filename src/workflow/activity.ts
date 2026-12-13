@@ -22,7 +22,19 @@ const USAGE_EVERY_MS = 5000;
 export function summarizeToolInput(tool: string, input: unknown): string {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
-    for (const k of ["command", "file_path", "path", "pattern", "url", "query", "description"]) {
+    // Claude Code names (command, file_path…), then agy's (CommandLine, Path, TargetFile).
+    for (const k of [
+      "command",
+      "file_path",
+      "path",
+      "pattern",
+      "url",
+      "query",
+      "description",
+      "CommandLine",
+      "Path",
+      "TargetFile",
+    ]) {
       if (typeof o[k] === "string") return `${tool}: ${(o[k] as string).split("\n")[0]!.slice(0, 200)}`;
     }
   }

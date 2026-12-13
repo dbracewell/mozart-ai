@@ -1,5 +1,6 @@
 // One agent run: its record, what it did, and the prompt it got.
 import { useEffect, useState } from "preact/hooks";
+import { activityText } from "../lib/events.ts";
 import { clock, duration, roleLabel, usd } from "../lib/format.ts";
 import type { ActivityLine, RunRecord } from "../lib/types.ts";
 import { getJson, useStore } from "../store.ts";
@@ -50,7 +51,7 @@ export function RunView({ id }: { id: string }) {
       ${
         d.activity.length
           ? html`<ul class="feed">
-              ${d.activity.filter((a) => a.type !== "usage").map((a, i) => html`<li key=${i} class=${`act act-${a.type}`}><time>${clock(a.at)}</time><span class="txt">${a.text}</span></li>`)}
+              ${d.activity.filter((a) => a.type !== "usage").map((a, i) => html`<li key=${i} class=${`act act-${a.type}`}><time>${clock(a.at)}</time><span class="txt">${activityText(a.type, a.text)}</span></li>`)}
             </ul>`
           : html`<${Empty}>No activity recorded (runs before Phase 2 have only a transcript).<//>`
       }

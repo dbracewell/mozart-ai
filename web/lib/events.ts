@@ -21,3 +21,17 @@ export function describeEvent(e: LedgerEvent): string | undefined {
       return e.type.replace(/[._]/g, " ");
   }
 }
+
+const RESULT_BLOCK = /```json\s*\{[\s\S]*?"status"[\s\S]*?```/g;
+// Anything up to and including a story worktree: `/home/x/app/.worktrees/S-015/src/a.js` → `src/a.js`.
+const WORKTREE_PREFIX = /(?:[^\s'"`(]*\/)?\.worktrees\/[^/\s]+\//g;
+
+/**
+ * Activity text as the feed shows it. The result block the agent ends with is already in the run's
+ * record (status, summary), so it is dropped from the message; worktree paths are shortened.
+ */
+export function activityText(type: string, text: string): string {
+  const t = text.replace(WORKTREE_PREFIX, "");
+  if (type !== "message") return t;
+  return t.replace(RESULT_BLOCK, "").trim() || "(result block)";
+}
