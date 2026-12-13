@@ -1,7 +1,7 @@
 // Harness adapter contract (docs/05-harness-adapters.md).
 import type { AgentResult } from "../result/schema.ts";
 
-export type ProfileName = "planner" | "engineer" | "reviewer";
+export type ProfileName = "planner" | "engineer" | "reviewer" | "auditor";
 
 export interface PermissionProfile {
   name: ProfileName;

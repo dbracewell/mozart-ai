@@ -147,7 +147,7 @@ export function buildState(
     generatedAt: new Date().toISOString(),
     serve,
     gates: gateStatus(ledger, project),
-    next: needs.length ? undefined : nextStep(ledger, project),
+    next: needs.length ? undefined : nextStep(ledger, project, { ui: true }),
     needsYou: needs,
     sprint: sprint && {
       id: sprint.id,

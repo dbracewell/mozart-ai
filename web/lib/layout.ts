@@ -34,6 +34,29 @@ const ROW_GAP = 14;
 const PAD = 16;
 const HEADER = 28;
 
+const TOP = PAD + HEADER;
+
+function curve(x1: number, y1: number, x2: number, y2: number): string {
+  const mid = (x1 + x2) / 2;
+  return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
+}
+
+/** The y of the gap above row `k` (k = rows: below the last row). Gaps are free in every column. */
+export const gapY = (k: number) => TOP + k * (NODE_H + ROW_GAP) - ROW_GAP / 2;
+
+/**
+ * An edge that skips waves: curve into the row gap nearest to its ends, run along it past the
+ * columns in between (so it never passes behind a card), and curve out to the target.
+ */
+function lanePath(x1: number, y1: number, x2: number, y2: number, rows: number): string {
+  let lane = gapY(0);
+  for (let k = 0; k <= rows; k++)
+    if (Math.abs(gapY(k) - (y1 + y2) / 2) < Math.abs(lane - (y1 + y2) / 2)) lane = gapY(k);
+  const a = x1 + COL_GAP;
+  const b = x2 - COL_GAP;
+  return `${curve(x1, y1, a, lane)} L${b},${lane} ${curve(b, lane, x2, y2).replace(/^M[^ ]+ /, "")}`;
+}
+
 /**
  * Lays out `waves` (ids per wave, as the server computed them). Ids not in `stories` are skipped;
  * edges to stories outside the waves (earlier sprints) are left out.
@@ -69,11 +92,10 @@ export function layoutGraph(waves: string[][], stories: StoryCard[], criticalPat
       const y1 = d.y + d.h / 2;
       const x2 = n.x;
       const y2 = n.y + n.h / 2;
-      const mid = (x1 + x2) / 2;
       edges.push({
         from: dep,
         to: n.id,
-        path: `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`,
+        path: n.wave - d.wave > 1 ? lanePath(x1, y1, x2, y2, tallest) : curve(x1, y1, x2, y2),
         critical: critEdges.has(`${dep}>${n.id}`),
       });
     }

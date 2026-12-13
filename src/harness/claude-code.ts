@@ -170,7 +170,10 @@ export function claudePermissionArgs(p: PermissionProfile, commands?: string[], 
     // In print mode, tools not allowed here are denied rather than prompted.
     return ["--permission-mode", "default", "--allowedTools", "Read", "Grep", "Glob", ...writes];
   }
-  const tools = ["Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"];
+  // An auditor may run commands but edits nothing.
+  const tools = p.writePaths.length
+    ? ["Read", "Grep", "Glob", "Write", "Edit", "MultiEdit"]
+    : ["Read", "Grep", "Glob"];
   if (p.shell !== "none") {
     if (commands?.length) {
       const prefixes = [...new Set([...commands, ...GIT_COMMANDS, ...SAFE_COMMANDS])];
@@ -178,7 +181,7 @@ export function claudePermissionArgs(p: PermissionProfile, commands?: string[], 
     } else tools.push("Bash");
   }
   // acceptEdits auto-approves edits; Bash outside the allow-list is denied in print mode.
-  return ["--permission-mode", "acceptEdits", "--allowedTools", ...tools];
+  return ["--permission-mode", p.writePaths.length ? "acceptEdits" : "default", "--allowedTools", ...tools];
 }
 
 export function claudeArgs(req: RunRequest): string[] {

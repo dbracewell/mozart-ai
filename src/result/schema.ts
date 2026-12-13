@@ -25,6 +25,8 @@ export const AgentResultSchema = z.object({
   answer: z.string().optional(),
   /** Scrum Master triage: why only the human can answer. */
   escalate: z.enum(["product", "permission", "other"]).optional(),
+  /** Scrum Master planning: follow-ups that merged stories already addressed. */
+  follow_ups_closed: z.array(z.object({ id: z.string(), reason: z.string() })).default([]),
   /** Commands the agent needed and was not allowed to run. */
   permission_requests: z.array(z.string()).default([]),
   /** Scrum Master retro: what to do with each pending learning. */
@@ -53,7 +55,7 @@ containing exactly one JSON object with these fields:
 - "tests": {"ran": boolean, "passed": number, "failed": number, "command": string} (omit if not applicable)
 - "questions": open questions for the team (may be empty)
 - "learnings": short facts about this repo worth remembering (may be empty)
-- "follow_ups": [{"title": string, "reason": string}] (may be empty)
+- "follow_ups": [{"title": string, "reason": string}] (may be empty; not for work another story in the sprint covers)
 - "permission_requests": commands you needed but were not allowed to run (may be empty)
 Your role instructions may ask for extra fields ("verdict", "findings", "answer", "escalate", "decisions"); include them when they do.
 Alternatively write the same object to .mozart-result.json in the working directory.`;

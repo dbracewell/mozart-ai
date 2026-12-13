@@ -7,9 +7,18 @@ import { gateStatus } from "../workflow/gates.ts";
 import { fmtCost, fmtDuration, fmtTokens, type Metrics } from "./metrics.ts";
 
 /** The next step for the human, from the gates. */
-export function nextStep(ledger: Ledger, project: ProjectConfig): string | undefined {
+/**
+ * The next thing for the human to do. `ui` words it for the dashboard (its buttons and pages)
+ * instead of CLI commands.
+ */
+export function nextStep(
+  ledger: Ledger,
+  project: ProjectConfig,
+  opts: { ui?: boolean } = {},
+): string | undefined {
   const g = gateStatus(ledger, project);
   const sprint = ledger.currentSprint();
+  if (opts.ui) return nextStepUi(g, sprint);
   if (!g.featuresDrafted) return "Define the product: `mozart chat pm` (or `--brief <file>`).";
   if (!g.featuresApproved)
     return g.featuresChangedSinceApproval
@@ -27,6 +36,24 @@ export function nextStep(ledger: Ledger, project: ProjectConfig): string | undef
     return "Review the high-risk design, then `mozart approve design` (G2).";
   if (!g.sprintApproved) return "Review the plan (`mozart plan --show`), then `mozart approve sprint` (G3).";
   return "`mozart run` to work on the sprint.";
+}
+
+function nextStepUi(g: ReturnType<typeof gateStatus>, sprint: ReturnType<Ledger["currentSprint"]>): string {
+  if (!g.featuresDrafted) return "Tell the Program Manager what to build, in the PM chat.";
+  if (!g.featuresApproved)
+    return g.featuresChangedSinceApproval
+      ? "The features changed since you approved them: review them, then approve."
+      : "Review the features, then approve them.";
+  if (sprint?.status === "started" && g.sprintApproved)
+    return g.planReady
+      ? `The team is on ${sprint.id}.`
+      : `The team is finishing ${sprint.id}; the changed features are planned after it.`;
+  if (sprint?.status === "done" && g.planReady)
+    return `${sprint.id} is done. Read the PM's report, change the features in the PM chat, or plan the next sprint from the open follow-ups.`;
+  if (!g.planReady) return sprint ? "Plan the next sprint." : "Plan the work.";
+  if (g.designApprovalRequired && !g.designApproved) return "Review the high-risk design, then approve it.";
+  if (!g.sprintApproved) return "Review the plan, then approve the sprint.";
+  return `The team is on ${sprint?.id ?? "the sprint"}.`;
 }
 
 export interface StatusView {
@@ -140,9 +167,15 @@ export function renderMetricsTable(m: Metrics): string {
     ["Failed attempts / escalations", `${m.failedAttempts} / ${m.escalations}`],
     ["Review cycles with changes requested", String(m.reviewCycles)],
     ["Merge conflicts", String(m.conflicts)],
-    ["Parallel runs (achieved / widest wave)", `${m.parallelism.achieved} / ${m.parallelism.possible}`],
-    ["Human interventions beyond gates", String(m.interventions)],
-    ["Cost this sprint", `$${m.sprintCostUsd.toFixed(2)}`],
+    [
+      "Parallel implement runs (achieved / widest wave)",
+      `${m.parallelism.achieved} / ${m.parallelism.possible}`,
+    ],
+    [
+      "Human interventions beyond gates",
+      `${m.interventions} this sprint${m.projectInterventions !== m.interventions ? ` (${m.projectInterventions} in the project)` : ""}`,
+    ],
+    ["Cost this sprint", `$${m.sprintCostUsd.toFixed(2)}, plus $${m.planningCostUsd.toFixed(2)} to plan it`],
     ["Cost, project", fmtCost(m)],
     [
       "Cost per point",

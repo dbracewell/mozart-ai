@@ -83,6 +83,8 @@ export interface SprintStat {
   pointsDone: number;
   carriedOver: number;
   costUsd: number;
+  planningCostUsd: number;
+  interventions: number;
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
@@ -114,9 +116,11 @@ export interface Metrics {
   cost: { totalUsd: number; basis: string; runsWithoutCost: number; uncostedHarnesses: string[] };
   parallelism: { achieved: number; possible: number };
   interventions: number;
+  projectInterventions: number;
   approvals: number;
   elapsedMs?: number;
   sprintCostUsd: number;
+  planningCostUsd: number;
   projections: {
     sprints: SprintStat[];
     velocity?: number;
@@ -261,7 +265,8 @@ export interface FollowUp {
   story: string;
   source: string;
   text: string;
-  status: "open" | "planned" | "dismissed";
+  status: "open" | "planned" | "done" | "dismissed";
+  reason?: string;
   created: string;
 }
 

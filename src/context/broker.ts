@@ -7,6 +7,7 @@ import type { ProjectConfig } from "../config/project.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
 import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
+import { designExcerpt } from "./design.ts";
 
 /** Characters per section (roughly 4 characters per token). */
 export const CAPS = {
@@ -55,8 +56,10 @@ export class ContextBroker {
     );
   }
 
-  design(): string {
-    return cap(this.ledger.readText(LAYOUT.architecture) ?? "", CAPS.design, "design");
+  /** The design for one story: whole if it fits, else the outline and the sections the story needs. */
+  design(story: Story): string {
+    const text = this.ledger.readText(LAYOUT.architecture) ?? "";
+    return designExcerpt(text, story, CAPS.design, this.ledger.path(LAYOUT.architecture));
   }
 
   /** ADR titles and their Decision paragraph, newest last. */
@@ -92,6 +95,26 @@ export class ContextBroker {
       return `- ${d.id} ${d.title}: ${d.summary ?? "(merged)"}${files}`;
     });
     return cap(lines.join("\n"), CAPS.dependencies, "dependencies");
+  }
+
+  /** The rest of the sprint, so an engineer leaves their work to them and files no follow-ups for it. */
+  sprintmates(story: Story, all: Story[]): string {
+    const sprint = this.ledger.sprints().find((sp) => sp.stories.includes(story.id));
+    const others = (sprint?.stories ?? [])
+      .filter((id) => id !== story.id)
+      .map((id) => all.find((s) => s.id === id))
+      .filter((s): s is Story => !!s);
+    if (!others.length) return "";
+    return cap(
+      [
+        "Other stories build these; leave their work to them, and don't record follow-ups for what they cover.",
+        ...others.map(
+          (s) => `- ${s.id} [${s.status}] ${s.title}${s.areas.length ? ` (${s.areas.join(", ")})` : ""}`,
+        ),
+      ].join("\n"),
+      CAPS.dependencies,
+      "sprint stories",
+    );
   }
 
   learnings(story: Story): string {
@@ -161,9 +184,10 @@ export class ContextBroker {
           .join("\n"),
       ),
       section("Project brief", this.brief()),
-      section("Design (from .mozart/design/architecture.md)", this.design()),
+      section("Design (from .mozart/design/architecture.md)", this.design(story)),
       section("Decisions", this.decisions()),
       section("Already merged dependencies", this.dependencies(story, all)),
+      section("Other stories in this sprint", this.sprintmates(story, all)),
       section("Learnings from earlier stories", this.learnings(story)),
       section("Notes from earlier attempts", ContextBroker.renderNotes(story.notes)),
       "Implement the story now. Finish with the result block.",
@@ -266,7 +290,7 @@ export class ContextBroker {
       next.followUps.length
         ? section(
             "Open follow-ups (review findings and engineers' notes)",
-            `Turn the ones worth doing into stories (list their ids in the story's \`follow_ups\` field); leave the rest.\n${next.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
+            `Turn the ones worth doing into stories (list their ids in the story's \`follow_ups\` field). Close the ones that finished stories already addressed (check the code): list them in the result block as \`"follow_ups_closed": [{"id": "U-3", "reason": "S-015 persists tags"}]\`. Leave the rest open.\n${next.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
           )
         : "",
       [

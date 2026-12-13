@@ -2,7 +2,13 @@
 // generated)"). Reports and status views show these numbers; agents only write narrative around them.
 import { LedgerIndex } from "../ledger/index.ts";
 import type { Ledger } from "../ledger/ledger.ts";
-import { STORY_STATUSES, type Story, type StoryStatus } from "../ledger/schemas.ts";
+import {
+  STORY_STATUSES,
+  type RunRecord,
+  type Sprint,
+  type Story,
+  type StoryStatus,
+} from "../ledger/schemas.ts";
 
 export interface Aggregate {
   key: string;
@@ -47,10 +53,16 @@ export interface Metrics {
     /** Harnesses whose runs reported no cost (e.g. agy on a subscription). */
     uncostedHarnesses: string[];
   };
-  /** Most agent runs that overlapped, vs. the widest wave of the plan. */
+  /** Most implement runs that overlapped in the sprint, vs. the widest wave of the plan. */
   parallelism: { achieved: number; possible: number };
+  /** Human interventions for the current sprint (answers, retries, cancels, allows), counted from the previous sprint's end. */
   interventions: number;
+  /** Interventions over the whole project. */
+  projectInterventions: number;
+  /** Approvals given for the current sprint (since the previous sprint finished). */
   approvals: number;
+  /** PM, design and backlog runs that planned the current sprint (since the previous one finished). */
+  planningCostUsd: number;
   elapsedMs?: number;
   /** Cost of runs since the current sprint started (what budget.per_sprint_usd limits). */
   sprintCostUsd: number;
@@ -67,6 +79,9 @@ export interface SprintStat {
   pointsDone: number;
   carriedOver: number;
   costUsd: number;
+  /** PM, design and backlog runs between the previous sprint's end and this one's start. */
+  planningCostUsd: number;
+  interventions: number;
   startedAt?: string;
   finishedAt?: string;
   durationMs?: number;
@@ -91,11 +106,28 @@ function doneAt(s: Story): string | undefined {
   return [...s.history].reverse().find((h) => h.to === "done")?.at;
 }
 
+const PLANNING_KINDS = new Set(["pm", "design", "backlog"]);
+
+/** The planning window of sprint `i`: after the previous sprint finished, until this one started. */
+function planningWindow(sprints: Sprint[], i: number): (at: string) => boolean {
+  const from = i > 0 ? (sprints[i - 1]!.finished_at ?? sprints[i - 1]!.started_at ?? "") : "";
+  const to = sprints[i]!.started_at ?? "9999";
+  return (at) => at > from && at <= to;
+}
+
+function planningCost(runs: RunRecord[], sprints: Sprint[], i: number): number {
+  const inWindow = planningWindow(sprints, i);
+  return runs
+    .filter((r) => PLANNING_KINDS.has(r.kind) && inWindow(r.started_at))
+    .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0);
+}
+
 function projections(ledger: Ledger, stories: Story[], totalUsd: number): Projections {
   const sprints = ledger.sprints();
   const runs = ledger.runs();
+  const events = ledger.events();
   const nowIso = new Date().toISOString();
-  const stats: SprintStat[] = sprints.map((sp) => {
+  const stats: SprintStat[] = sprints.map((sp, i) => {
     const ids = new Set(sp.stories);
     const end = sp.finished_at ?? nowIso;
     const inWindow = (at?: string) => !!at && !!sp.started_at && at >= sp.started_at && at <= end;
@@ -110,6 +142,10 @@ function projections(ledger: Ledger, stories: Story[], totalUsd: number): Projec
       costUsd: runs
         .filter((r) => r.story && ids.has(r.story) && inWindow(r.started_at))
         .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0),
+      planningCostUsd: planningCost(runs, sprints, i),
+      interventions: events.filter(
+        (e) => e.type === "human.intervention" && planningWindowOrSprint(sprints, i, e.ts),
+      ).length,
       startedAt: sp.started_at,
       finishedAt: sp.finished_at,
       durationMs: sp.started_at ? Date.parse(end) - Date.parse(sp.started_at) : undefined,
@@ -223,7 +259,14 @@ export function computeMetrics(ledger: Ledger): Metrics {
   const basis =
     bases.size === 0 ? "none" : bases.size > 1 ? "mixed" : ([...bases][0] as "billed" | "notional");
 
-  const runs = ledger.runs().filter((r) => r.finished_at && r.story);
+  const allSprints = ledger.sprints();
+  const si = sprint ? allSprints.findIndex((x) => x.id === sprint.id) : -1;
+  const start = sprint?.started_at;
+  const end = sprint?.finished_at ?? new Date().toISOString();
+  const inSprintWindow = (at: string) => !!start && at >= start && at <= end;
+  const runs = ledger
+    .runs()
+    .filter((r) => r.finished_at && r.story && r.kind === "implement" && inSprintWindow(r.started_at));
   const intervals = runs.map(
     (r) => [Date.parse(r.started_at), Date.parse(r.finished_at!)] as [number, number],
   );
@@ -267,23 +310,35 @@ export function computeMetrics(ledger: Ledger): Metrics {
         .reduce((n, r) => n + r.n, 0),
       uncostedHarnesses: uncosted.map((u) => (u.harness.startsWith("fake:") ? "fake" : u.harness)),
     },
-    sprintCostUsd: sprint?.started_at
+    sprintCostUsd: start
       ? ledger
           .runs()
-          .filter((r) => r.started_at >= sprint.started_at!)
+          .filter((r) => inSprintWindow(r.started_at))
           .reduce((n, r) => n + (r.usage?.costUsd ?? 0), 0)
       : 0,
+    planningCostUsd: si >= 0 ? planningCost(ledger.runs(), allSprints, si) : 0,
     projections: projections(ledger, stories, totalUsd),
     parallelism: {
       achieved: maxOverlap(intervals),
       possible: Math.max(0, ...(sprint?.waves.map((w) => w.length) ?? [0])),
     },
-    interventions: events.filter((e) => e.type === "human.intervention").length,
-    approvals: events.filter((e) => e.type === "human.approval").length,
+    interventions: events.filter(
+      (e) => e.type === "human.intervention" && (si < 0 || planningWindowOrSprint(allSprints, si, e.ts)),
+    ).length,
+    projectInterventions: events.filter((e) => e.type === "human.intervention").length,
+    approvals: events.filter(
+      (e) => e.type === "human.approval" && (si < 0 || planningWindowOrSprint(allSprints, si, e.ts)),
+    ).length,
     elapsedMs: sprint?.started_at
       ? Date.parse(sprint.finished_at ?? new Date().toISOString()) - Date.parse(sprint.started_at)
       : undefined,
   };
+}
+
+/** From the end of the previous sprint to the end of this one: planning, gates and the run. */
+function planningWindowOrSprint(sprints: Sprint[], i: number, at: string): boolean {
+  const from = i > 0 ? (sprints[i - 1]!.finished_at ?? "") : "";
+  return at > from && at <= (sprints[i]!.finished_at ?? "9999");
 }
 
 export function fmtDuration(ms: number | undefined): string {

@@ -47,7 +47,7 @@ roles:
   security_engineer:
     count: 1
     harness: agy
-    permissions: reviewer
+    permissions: auditor     # changes nothing, so it reviews beside the tester
 
   code_reviewer:
     count: 0

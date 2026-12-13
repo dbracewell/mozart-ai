@@ -1,5 +1,6 @@
 // Phase 2 M2: several sprints, the delta plan, carry-over and projections.
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FakeTurn } from "../../bin/mozart-fake-harness.ts";
 import { LAYOUT } from "../../src/ledger/ledger.ts";
@@ -31,6 +32,56 @@ follow_ups: [U-1]
 `;
 
 describe("sprints", () => {
+  it("closes follow-ups that finished work covers, and shows engineers their sprint-mates", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "Update the design",
+            steps: [
+              { write: ".mozart/backlog/epics/E-2.yaml", content: "id: E-2\ntitle: Tags\nrisk: low\n" },
+            ],
+            final: RESULT_DONE(),
+          },
+          {
+            when: "Plan the next sprint",
+            steps: [{ write: ".mozart/backlog/stories/S-003.yaml", content: S003 }],
+            final: RESULT_DONE({ follow_ups_closed: [{ id: "U-2", reason: "S-002 already did it" }] }),
+          },
+          {
+            when: "Role: Tester",
+            steps: [],
+            final: RESULT_DONE({ verdict: "pass", findings: ["no tags yet", "README lacks examples"] }),
+          },
+          eng("S-001"),
+          eng("S-002"),
+          eng("S-003"),
+        ],
+      },
+      [{ id: "S-001", needs: ["tester"] }, { id: "S-002" }],
+    );
+    expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
+    expect(p.ledger.followUps().map((u) => [u.id, u.status])).toEqual([
+      ["U-1", "open"],
+      ["U-2", "open"],
+    ]);
+    // S-001's engineer saw S-002 as a sprint-mate
+    const prompts = p.ledger
+      .runs()
+      .filter((r) => r.kind === "implement" && r.story === "S-001")
+      .map((r) => readFileSync(join(p.ledger.path(`runs/${r.id}`), "prompt.md"), "utf8"));
+    expect(prompts[0]).toMatch(/## Other stories in this sprint[\s\S]*- S-002 \[\w+\] Story S-002/);
+
+    p.ledger.writeText(LAYOUT.features, "# Features\n## F-1 Core\n## F-2 Tags\n");
+    approve(p.ledger, p.project, "features");
+    expect((await planProject(p.rt, p.team, { next: true })).status).toBe("planned");
+    expect(p.ledger.followUps().map((u) => [u.id, u.status, u.reason])).toEqual([
+      ["U-1", "planned", undefined],
+      ["U-2", "done", "S-002 already did it"],
+    ]);
+    expect(p.ledger.events().some((e) => e.type === "followup.closed")).toBe(true);
+  });
+
   it("plans the next sprint from changed features and follow-ups, carrying unfinished work over", async () => {
     const p = await sprintProject(
       {
@@ -112,6 +163,11 @@ describe("sprints", () => {
       ["sprint-02", 5, 5, 1],
     ]);
     expect(m.projections.velocity).toBe(3.5);
+    // Per sprint: the retry of the carried-over S-002 belongs to sprint-02; parallelism counts implement runs
+    expect(m.projections.sprints.map((x) => x.interventions)).toEqual([0, 1]);
+    expect([m.interventions, m.projectInterventions]).toEqual([1, 1]);
+    expect(m.parallelism.achieved).toBeLessThanOrEqual(m.parallelism.possible);
+    expect(m.planningCostUsd).toBeGreaterThanOrEqual(0);
     expect(m.projections.burndown.at(0)).toMatchObject({ remaining: 5 });
     expect(m.projections.burndown.at(-1)).toMatchObject({ remaining: 0 });
     expect(m.projections.pointsDoneTotal).toBe(7);

@@ -95,6 +95,54 @@ describe("engine", () => {
     expect(prompt4).toContain("S-002 Story S-002: built S-002 Files: src/S-002.txt");
   });
 
+  it("runs a story's reviews in parallel; the auditor works in its own copy and may not write", async () => {
+    const stories: StorySpec[] = [{ id: "S-001", needs: ["tester", "security"] }];
+    const p = await sprintProject(
+      {
+        turns: [
+          review("Tester", "pass", {
+            steps: [{ sleepMs: 400 }, { write: "test/S-001.test.txt", content: "t\n" }],
+          }),
+          // The first security run tries to write: refused, reverted, retried.
+          review("Security Engineer", "pass", {
+            once: true,
+            steps: [{ sleepMs: 400 }, { write: "notes.txt", content: "x\n" }],
+          }),
+          review("Security Engineer", "pass", { steps: [{ sleepMs: 100 }] }),
+          eng("S-001"),
+        ],
+      },
+      stories,
+      OPTS,
+    );
+    const { res } = await run(p);
+    expect(res.status).toBe("done");
+    const reviews = p.ledger.runs().filter((r) => r.kind === "review");
+    const tester = reviews.find((r) => r.role === "tester")!;
+    const sec = reviews.filter((r) => r.role === "security_engineer");
+    expect(overlap(tester, sec[0]!)).toBe(true);
+    expect(sec.map((r) => r.cwd)).toEqual([
+      ".worktrees/S-001--security-engineer",
+      ".worktrees/S-001--security-engineer",
+    ]);
+    expect(sec[0]!.outcome).not.toBe("completed");
+    const s = p.ledger.readStory("S-001");
+    expect(s.reviews.map((r) => [r.role, r.verdict])).toEqual(
+      expect.arrayContaining([
+        ["tester", "pass"],
+        ["security_engineer", "error"],
+        ["security_engineer", "pass"],
+      ]),
+    );
+    // the tester's test merged; the auditor's write did not
+    const files = execFileSync("git", ["ls-tree", "-r", "--name-only", "mozart/integration"], {
+      cwd: p.repo,
+    }).toString();
+    expect(files).toContain("test/S-001.test.txt");
+    expect(files).not.toContain("notes.txt");
+    expect(existsSync(join(p.repo, ".worktrees/S-001--security-engineer"))).toBe(false);
+  });
+
   it("respects max_parallel_runs", async () => {
     const stories = [{ id: "S-001" }, { id: "S-002" }, { id: "S-003" }];
     const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {

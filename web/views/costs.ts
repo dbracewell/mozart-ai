@@ -1,7 +1,7 @@
 // Costs and progress: budget, burndown, velocity, cost by role and harness, the forecast.
 import { useState } from "preact/hooks";
 import { barPath, burndownGeometry, hbarPath, linear, niceMax } from "../lib/charts.ts";
-import { clock, duration, pct, roleLabel, tokens, usd } from "../lib/format.ts";
+import { clock, duration, pct, roleLabel, timeLabels, tokens, usd } from "../lib/format.ts";
 import type { Aggregate, DashboardState } from "../lib/types.ts";
 import { useStore } from "../store.ts";
 import { Empty, html, Section } from "../ui.ts";
@@ -52,7 +52,7 @@ function Burndown({ st }: { st: DashboardState }) {
       onMouseLeave=${() => setTip(undefined)}
     >
       ${g.y.ticks(4).map((t) => html`<g class="grid"><line x1=${g.x.range[0]} x2=${g.x.range[1]} y1=${g.y(t)} y2=${g.y(t)} /><text x=${g.x.range[0] - 6} y=${g.y(t) + 4} text-anchor="end">${t}</text></g>`)}
-      ${xt.length > 1 ? xt.slice(1, -1).map((t) => html`<text class="axis" x=${g.x(t)} y=${H - 6} text-anchor="middle">${clock(new Date(t).toISOString()).slice(0, 5)}</text>`) : null}
+      ${xt.length > 2 ? timeLabels(xt.slice(1, -1)).map((label, i) => html`<text class="axis" x=${g.x(xt[i + 1]!)} y=${H - 6} text-anchor="middle">${label}</text>`) : null}
       ${g.forecast ? html`<path class="forecast" d=${g.forecast} />` : null}
       <path class="series s1 line" d=${g.line} />
       ${g.points.map((pt) => html`<circle class="series s1 dot" cx=${pt.x} cy=${pt.y} r="3" />`)}
@@ -190,7 +190,7 @@ export function Costs() {
         >
           <i class=${used > 0.9 ? "hot" : ""} style=${`width:${Math.min(100, used * 100)}%`}></i>
         </div>
-        <small>of ${usd(st.budget.perSprintUsd, 0)} budget</small>
+        <small>of ${usd(st.budget.perSprintUsd, 0)} budget; planning ${usd(m.planningCostUsd)}</small>
       </div>
       <div class="tile">
         <span>Project cost</span><b>${usd(m.cost.totalUsd)}</b
@@ -232,7 +232,9 @@ export function Costs() {
             <th class="num">Stories</th>
             <th class="num">Points done</th>
             <th class="num">Carried over</th>
+            <th class="num">Interventions</th>
             <th class="num">Time</th>
+            <th class="num">Planning cost</th>
             <th class="num">Cost</th>
           </tr>
         </thead>
@@ -245,14 +247,16 @@ export function Costs() {
                 <td class="num">${s.stories}</td>
                 <td class="num">${s.pointsDone}/${s.points}</td>
                 <td class="num">${s.carriedOver}</td>
+                <td class="num">${s.interventions}</td>
                 <td class="num">${duration(s.durationMs)}</td>
+                <td class="num">${usd(s.planningCostUsd)}</td>
                 <td class="num">${usd(s.costUsd)}</td>
               </tr>`,
           )}
         </tbody>
       </table>
     <//>
-    <${Section} title="Most expensive stories">
+    <${Section} title=${`Most expensive stories · ${st.sprint?.id ?? "project"}`}>
       <table class="tbl">
         <thead>
           <tr>
@@ -262,7 +266,8 @@ export function Costs() {
           </tr>
         </thead>
         <tbody>
-          ${[...m.byStory]
+          ${m.byStory
+            .filter((s) => !st.sprint || st.stories.find((x) => x.id === s.id)?.sprint === st.sprint.id)
             .sort((a, b) => b.costUsd - a.costUsd)
             .slice(0, 10)
             .map(

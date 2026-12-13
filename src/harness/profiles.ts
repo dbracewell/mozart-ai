@@ -23,6 +23,8 @@ export const PROFILES: Record<ProfileName, PermissionProfile> = {
     denyPaths: [".mozart/**"],
     shell: "build_test",
   },
+  /** A reviewer that changes nothing (security). Mozart runs it in its own detached worktree. */
+  auditor: { name: "auditor", writePaths: [], shell: "build_test" },
 };
 
 // path.matchesGlob never lets `*` or `**` match a segment that starts with a dot, so `**` would

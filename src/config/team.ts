@@ -13,7 +13,7 @@ export const PROMPTS_DIR = fileURLToPath(new URL("../../prompts/", import.meta.u
 
 export const KNOWN_HARNESSES = ["claude-code", "agy"];
 
-const ProfileName = z.enum(["planner", "engineer", "reviewer"]);
+const ProfileName = z.enum(["planner", "engineer", "reviewer", "auditor"]);
 
 const AgentOverride = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "agent names are lowercase words joined by '-'"),

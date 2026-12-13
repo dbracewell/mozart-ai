@@ -4,10 +4,20 @@ import { RESULT_CONTRACT } from "./result/schema.ts";
 
 export type RoleName = "program-manager" | "engineer";
 
-/** Role instructions from a prompt file plus the result-block contract, used as the system prompt. */
+/**
+ * For every role. The harnesses' permission checks refuse many shell forms (heredocs, `${...}`, `cd`
+ * before git), and a `cd` moved Claude Code's path rules in the Phase 2 exit run.
+ */
+export const TOOL_ADVICE = `## Files and the shell
+
+- Create and change files with your file tools (Write, Edit), not with shell heredocs, \`echo >\` or \`sed -i\`: the permission checks refuse many of those.
+- Read with your read tools (Read, Grep, Glob) where you can.
+- Stay in your working directory: don't \`cd\` elsewhere; use paths relative to it. Keep shell commands simple, one command at a time.`;
+
+/** Role instructions from a prompt file, tool advice and the result-block contract: the system prompt. */
 export function systemPromptFrom(path: string): string {
   const text = readFileSync(path, "utf8");
-  return `${text.trim()}\n\n## Reporting\n\n${RESULT_CONTRACT}`;
+  return `${text.trim()}\n\n${TOOL_ADVICE}\n\n## Reporting\n\n${RESULT_CONTRACT}`;
 }
 
 /** The built-in prompt for a role (prompts/<role>.md). */

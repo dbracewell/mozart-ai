@@ -12,7 +12,7 @@ import {
 } from "../../web/lib/charts.ts";
 import { describeEvent } from "../../web/lib/events.ts";
 import { ago, duration, roleLabel, statusTone, tokens, usd } from "../../web/lib/format.ts";
-import { layoutGraph, NODE_H, NODE_W } from "../../web/lib/layout.ts";
+import { gapY, layoutGraph, NODE_H, NODE_W } from "../../web/lib/layout.ts";
 import type { StoryCard, StoryStatus } from "../../web/lib/types.ts";
 
 const card = (id: string, status: StoryStatus, extra: Partial<StoryCard> = {}): StoryCard => ({
@@ -104,6 +104,26 @@ describe("graph layout", () => {
     expect(g.width).toBeGreaterThanOrEqual(at["S-004"]!.x + NODE_W);
     expect(g.height).toBeGreaterThanOrEqual(at["S-002"]!.y + NODE_H);
     expect(g.waves.map((w) => w.label)).toEqual(["Wave 1", "Wave 2", "Wave 3"]);
+  });
+
+  it("routes an edge that skips a wave along a row gap, not behind the cards in between", () => {
+    const stories = [
+      card("S-001", "ready"),
+      card("S-002", "ready", { depends_on: ["S-001"] }),
+      card("S-005", "ready", { depends_on: ["S-001"] }),
+      card("S-003", "ready", { depends_on: ["S-002"] }),
+      card("S-004", "ready", { depends_on: ["S-001", "S-003"] }),
+    ];
+    const g = layoutGraph([["S-001"], ["S-002", "S-005"], ["S-003"], ["S-004"]], stories, []);
+    const long = g.edges.find((e) => e.from === "S-001" && e.to === "S-004")!;
+    const lane = /L([\d.]+),([\d.]+)/.exec(long.path)!;
+    const laneY = Number(lane[2]);
+    expect([0, 1, 2].map(gapY)).toContain(laneY);
+    // no card in waves 2 and 3 spans the lane's height
+    for (const n of g.nodes.filter((x) => x.wave === 1 || x.wave === 2))
+      expect(laneY > n.y && laneY < n.y + n.h).toBe(false);
+    // adjacent waves keep the plain curve
+    expect(g.edges.find((e) => e.from === "S-001" && e.to === "S-002")!.path).not.toContain(" L");
   });
 });
 
@@ -202,5 +222,14 @@ describe("tool summaries", () => {
     expect(summarizeToolInput("Bash", { command: "npm test" })).toBe("Bash: npm test");
     expect(summarizeToolInput("run_command", { CommandLine: "npm test" })).toBe("run_command: npm test");
     expect(summarizeToolInput("read_file", { Path: "/r/src/a.js" })).toBe("read_file: /r/src/a.js");
+  });
+});
+
+describe("time labels", () => {
+  it("uses minutes, or seconds when minutes would repeat", async () => {
+    const { timeLabels } = await import("../../web/lib/format.ts");
+    const t0 = new Date(2026, 11, 13, 10, 40, 0).getTime();
+    expect(timeLabels([t0, t0 + 120_000])).toEqual(["10:40", "10:42"]);
+    expect(timeLabels([t0 + 10_000, t0 + 20_000])).toEqual(["10:40:10", "10:40:20"]);
   });
 });

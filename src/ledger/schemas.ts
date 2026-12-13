@@ -203,7 +203,10 @@ export const FollowUpSchema = z.object({
   story: z.string(),
   source: z.string(),
   text: z.string(),
-  status: z.enum(["open", "planned", "dismissed"]).default("open"),
+  /** done: work that merged later already covers it (the Scrum Master closes these at planning). */
+  status: z.enum(["open", "planned", "done", "dismissed"]).default("open"),
+  /** Why it was closed or dismissed. */
+  reason: z.string().optional(),
   created: z.string(),
 });
 export type FollowUp = z.infer<typeof FollowUpSchema>;

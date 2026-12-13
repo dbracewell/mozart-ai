@@ -1,7 +1,7 @@
 // `mozart run`: the sprint loop (docs/04-workflow.md, "Phase 3 - Execute" to "Phase 5 - Merge").
 // Each story's next step follows from its status, so the loop can stop at any point (Ctrl-C, crash,
 // budget, nothing left to do) and resume from the ledger.
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { allowedCommands } from "../config/project.ts";
 import { agentsFor, ROLE, type Agent, type Team } from "../config/team.ts";
@@ -53,6 +53,7 @@ export class Engine {
 
   private stories = new Map<string, Story>();
   private order: string[] = [];
+  /** Work in flight, keyed by story id, or `<id>:<role>` for a review (a story's reviews run in parallel). */
   private tasks = new Map<string, Promise<void>>();
   private busy = new Set<string>();
   private running = new Map<string, number>();
@@ -91,7 +92,7 @@ export class Engine {
    */
   refresh(ids: string[]): void {
     for (const id of ids) {
-      if (!this.stories.has(id) || this.tasks.has(id)) continue;
+      if (!this.stories.has(id) || this.storyBusy(id)) continue;
       this.stories.set(id, this.ledger.readStory(id));
     }
     this.poke();
@@ -200,6 +201,11 @@ export class Engine {
 
   /** Puts stories and runs back in a consistent state after a crash. */
   private async recover(): Promise<void> {
+    // Audit worktrees (`<id>--<role>`) are scratch copies: a crash can leave them behind.
+    const wtDir = join(this.ledger.repo, ".worktrees");
+    if (existsSync(wtDir))
+      for (const d of readdirSync(wtDir))
+        if (/^S-\d+--/.test(d)) await this.removeAuditWorktree(join(wtDir, d));
     for (const r of this.ledger.runs()) {
       if (r.finished_at) continue;
       this.ledger.writeRun({ ...r, finished_at: now(), outcome: "interrupted" });
@@ -279,13 +285,6 @@ export class Engine {
         const a = this.freeAgent(s.roles[0] ?? ROLE.engineer, s.session?.harness);
         return a && { kind: "implement", agent: a };
       }
-      case "in_review": {
-        for (const role of this.pendingReviews(s)) {
-          const a = this.freeAgent(role);
-          if (a) return { kind: "review", agent: a, role };
-        }
-        return undefined;
-      }
       case "blocked": {
         if (s.awaiting_human) return undefined;
         const a = this.freeAgent(ROLE.sm);
@@ -302,10 +301,20 @@ export class Engine {
     }
   }
 
+  private storyBusy(id: string): boolean {
+    for (const k of this.tasks.keys()) if (k === id || k.startsWith(`${id}:`)) return true;
+    return false;
+  }
+
   private schedule(): void {
     for (const id of this.order) {
-      if (this.tasks.has(id) || this.stopping || this.budgetHit) continue;
+      if (this.stopping || this.budgetHit) break;
       const s = this.stories.get(id)!;
+      if (s.status === "in_review") {
+        for (const action of this.nextReviews(s)) if (this.withinBudget(s)) this.launch(s, action);
+        continue;
+      }
+      if (this.storyBusy(id)) continue;
       const action = this.nextAction(s);
       if (!action) continue;
       if (action.kind !== "merge" && !this.withinBudget(s)) continue;
@@ -313,7 +322,31 @@ export class Engine {
     }
   }
 
+  /**
+   * The reviews to start now. Reviewers that change nothing (auditors) run beside the others in their
+   * own worktree; reviewers that write (the tester's tests) take the story worktree one at a time.
+   */
+  private nextReviews(s: Story): Action[] {
+    const out: Action[] = [];
+    let writer = [...this.tasks.keys()].some((k) => {
+      if (!k.startsWith(`${s.id}:`)) return false;
+      const role = k.slice(s.id.length + 1);
+      return agentsFor(this.team, role).some((a) => a.profile.writePaths.length > 0);
+    });
+    for (const role of this.pendingReviews(s)) {
+      if (this.tasks.has(`${s.id}:${role}`)) continue;
+      const a = this.freeAgent(role);
+      if (!a) continue;
+      const writes = a.profile.writePaths.length > 0;
+      if (writes && writer) continue;
+      if (writes) writer = true;
+      out.push({ kind: "review", agent: a, role });
+    }
+    return out;
+  }
+
   private launch(s: Story, action: Action): void {
+    const key = action.kind === "review" ? `${s.id}:${action.role}` : s.id;
     const agent = action.kind === "merge" ? undefined : action.agent;
     if (agent) {
       this.busy.add(agent.name);
@@ -340,9 +373,9 @@ export class Engine {
           this.busy.delete(agent.name);
           this.running.set(agent.role, (this.running.get(agent.role) ?? 1) - 1);
         } else this.merging = false;
-        this.tasks.delete(s.id);
+        this.tasks.delete(key);
       });
-    this.tasks.set(s.id, task);
+    this.tasks.set(key, task);
   }
 
   /** An unexpected error in Mozart itself (not an agent failure): escalate the story so others go on. */
@@ -613,10 +646,51 @@ export class Engine {
     if (!wt) return this.crashed(s, new Error("story in review has no worktree"));
     const diff = await git(wt.path, ["diff", `${this.integration}...HEAD`]);
     const stat = await git(wt.path, ["diff", "--stat", `${this.integration}...HEAD`]);
+    // An auditor changes nothing, so it reviews a detached copy and the tester keeps the worktree.
+    const audit = agent.profile.writePaths.length === 0;
+    const auditPath = audit ? await this.auditWorktree(s, wt, role) : undefined;
+    try {
+      await this.reviewIn(s, agent, role, wt, auditPath ?? wt.path, diff, stat);
+    } finally {
+      if (auditPath) await this.removeAuditWorktree(auditPath);
+    }
+  }
+
+  /** `.worktrees/<id>--<role>`, detached at the story's head, with the setup command run. */
+  private async auditWorktree(s: Story, wt: StoryWorktree, role: string): Promise<string> {
+    const path = join(this.ledger.repo, ".worktrees", `${s.id}--${role.replaceAll("_", "-")}`);
+    await this.gitLock.run(async () => {
+      if (existsSync(path)) await this.removeAuditWorktree(path);
+      const head = (await git(wt.path, ["rev-parse", "HEAD"])).trim();
+      await git(this.ledger.repo, ["worktree", "add", "-q", "--detach", path, head]);
+    });
+    const setupError = await this.setup(path);
+    if (setupError) this.log(`${s.id}: setup failed in the ${role} worktree: ${setupError.split("\n")[0]}`);
+    return path;
+  }
+
+  private async removeAuditWorktree(path: string): Promise<void> {
+    await this.gitLock.run(async () => {
+      const r = await gitTry(this.ledger.repo, ["worktree", "remove", "--force", path]);
+      if (!r.ok && existsSync(path)) rmSync(path, { recursive: true, force: true });
+      await gitTry(this.ledger.repo, ["worktree", "prune"]);
+    });
+  }
+
+  private async reviewIn(
+    s: Story,
+    agent: Agent,
+    role: string,
+    wt: StoryWorktree,
+    cwd: string,
+    diff: string,
+    stat: string,
+  ): Promise<void> {
+    const audit = cwd !== wt.path;
     const res = await runRole(this.rt, {
       kind: "review",
       agent,
-      cwd: wt.path,
+      cwd,
       prompt: this.broker.review(s, role, diff, stat),
       story: s.id,
       allowedCommands: allowedCommands(this.project),
@@ -625,10 +699,10 @@ export class Engine {
     });
     this.account(s, res);
     if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {
-      await this.resetWorktree(s);
+      if (!audit) await this.resetWorktree(s);
       return;
     }
-    const committed = await commitAll(wt.path, `${s.id}: tests from ${agent.name}`);
+    const committed = !audit && (await commitAll(wt.path, `${s.id}: tests from ${agent.name}`));
     const ar = res.result.agentResult;
     let verdict: "pass" | "fail" | "error" =
       !succeeded(res) || ar!.status === "failed"
@@ -636,7 +710,7 @@ export class Engine {
         : (ar!.verdict ?? (ar!.status === "done" ? "pass" : "fail"));
     const findings = [...(ar?.findings ?? [])];
     if (verdict === "error") findings.push(failureText(res));
-    if (verdict === "pass") {
+    if (verdict === "pass" && !audit) {
       const testError = await this.runTests(wt.path);
       if (testError) {
         verdict = "fail";

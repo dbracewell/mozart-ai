@@ -10,7 +10,7 @@ import { atomicWrite, LAYOUT } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
 import { checkBacklog, normalizeStories, planSprint, renderPlan, type BacklogCheck } from "./backlog.ts";
 import { gateStatus } from "./gates.ts";
-import { failureText, runRole, succeeded, type Runtime } from "./runner.ts";
+import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
 
 export interface PlanOptions {
   /** Re-run a step even if it already happened: "design" redoes both, "backlog" only the SM. */
@@ -113,15 +113,18 @@ async function backlog(
   prompt: string,
   /** Called after every SM run (e.g. to restore stories it must not change). */
   afterRun: () => void = () => {},
-): Promise<{ check: BacklogCheck; error?: string }> {
+): Promise<{ check: BacklogCheck; error?: string; closed: { id: string; reason: string }[] }> {
   const sm = firstAgent(team, ROLE.sm);
+  const closed: { id: string; reason: string }[] = [];
+  const collect = (r: RoleRunResult) => closed.push(...(r.result.agentResult?.follow_ups_closed ?? []));
   log(`Scrum Master (${sm.name}, ${sm.harness}) is writing the backlog...`);
   let res = await runRole(rt, { kind: "backlog", agent: sm, cwd: rt.ledger.repo, prompt });
+  collect(res);
   afterRun();
   let check = checkBacklog(rt.ledger, rt.project, team);
   for (let round = 1; ; round++) {
-    if (!succeeded(res)) return { check, error: `Scrum Master run failed: ${failureText(res)}` };
-    if (!check.errors.length) return { check };
+    if (!succeeded(res)) return { check, error: `Scrum Master run failed: ${failureText(res)}`, closed };
+    if (!check.errors.length) return { check, closed };
     if (round > rt.project.workflow.max_backlog_repairs || !res.result.sessionId) break;
     log(`Backlog has ${check.errors.length} problem(s); repair round ${round}...`);
     rt.ledger.appendEvent("backlog.invalid", { data: { round, errors: check.errors } });
@@ -132,12 +135,14 @@ async function backlog(
       prompt: broker.backlogRepair(check.errors),
       resumeSessionId: res.result.sessionId,
     });
+    collect(res);
     afterRun();
     check = checkBacklog(rt.ledger, rt.project, team);
   }
   rt.ledger.appendEvent("backlog.invalid", { data: { final: true, errors: check.errors } });
   return {
     check,
+    closed,
     error: `the backlog is still invalid after ${rt.project.workflow.max_backlog_repairs} repair round(s)`,
   };
 }
@@ -289,7 +294,18 @@ async function planNext(
     nextId: `S-${String(n).padStart(3, "0")}`,
     followUps,
   });
-  const { check, error } = await backlog(rt, team, broker, log, prompt, restore);
+  const { check, error, closed } = await backlog(rt, team, broker, log, prompt, restore);
+  // Closed even when the backlog fails: the SM's judgement about what merged work covers still holds.
+  const open = new Map(followUps.map((u) => [u.id, u]));
+  const done = closed.filter((c) => open.has(c.id));
+  if (done.length) {
+    ledger.setFollowUpStatus(
+      done.map((c) => c.id),
+      "done",
+      Object.fromEntries(done.map((c) => [c.id, c.reason])),
+    );
+    ledger.appendEvent("followup.closed", { data: { ids: done.map((c) => c.id) } });
+  }
   if (error) return invalidBacklog(error, check, warnings);
 
   const added = ledger.stories().filter((s) => !before.includes(s.id));

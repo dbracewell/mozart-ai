@@ -15,7 +15,8 @@ id: S-001
 epic: E-1
 title: Imperative, specific title
 description: |
-  What to build and where, in two to five sentences. Name the files or modules.
+  What to build and where, in two to five sentences. Name the files or modules, and cite the
+  design sections it implements ("see architecture §8.3 and §8.8").
 acceptance_criteria:
   - Observable, testable statement
   - Another one
@@ -40,6 +41,8 @@ Rules for a good backlog:
   Either add a dependency between them, or list each in the other's `accepted_risks` if the overlap
   is small (for example both add a line to a router).
 - Every story needs at least one acceptance criterion and an estimate within the limit you are given.
+- Cite the design sections each story implements in its description (`§8.3`): engineers get those
+  sections in full, and only an outline of the rest of a long design.
 - Add `needs: [tester]` to every story with behaviour to verify; add `security` where it applies.
 
 If Mozart sends back validation errors, fix exactly those files and reply again.

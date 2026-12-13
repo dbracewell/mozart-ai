@@ -32,7 +32,7 @@ export async function fakeProject(
   const h = `fake:${sc}`;
   writeFileSync(
     join(repo, ".mozart/team.yaml"),
-    `defaults:\n  harness: "${h}"\n  timeout_minutes: 1\n  stall_minutes: 1\nroles:\n  tester: { count: 1, harness: "${h}", permissions: reviewer }\n  security_engineer: { count: 1, harness: "${h}", permissions: reviewer }\n${opts.team ?? ""}`,
+    `defaults:\n  harness: "${h}"\n  timeout_minutes: 1\n  stall_minutes: 1\nroles:\n  tester: { count: 1, harness: "${h}", permissions: reviewer }\n  security_engineer: { count: 1, harness: "${h}", permissions: auditor }\n${opts.team ?? ""}`,
   );
   {
     // No retro unless a test asks for one (most scenarios have no Scrum Master retro turn), and no

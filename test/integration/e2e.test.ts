@@ -28,7 +28,9 @@ const story = (id: string, deps: string[], needs: string[]) =>
 const engineer = (id: string): FakeTurn => ({
   when: `# Story ${id}:`,
   steps: [
-    { sleepMs: 100 },
+    // Long enough that the three wave-2 engineers overlap even when the suite loads the machine (the
+    // report asserts 3 / 3 parallel runs; 100 ms flaked under load).
+    { sleepMs: 800 },
     write(`lib/${id}.js`, `export const ok = "${id}";\n`),
     write(
       `test/${id}.test.js`,
@@ -171,7 +173,7 @@ describe("end to end (fake harness)", () => {
     expect(text).toMatch(/^# Status - sprint-01/);
     expect(text).toMatch(/\*\*Overall:\*\* Sprint done · 5\/5 stories done/);
     expect(text).toMatch(/## What shipped\n- Five modules\./);
-    expect(text).toMatch(/\| Parallel runs \(achieved \/ widest wave\) \| 3 \/ 3 \|/);
+    expect(text).toMatch(/\| Parallel implement runs \(achieved \/ widest wave\) \| 3 \/ 3 \|/);
     expect(text).not.toMatch(/```json/);
   });
 });

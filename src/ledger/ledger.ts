@@ -413,10 +413,17 @@ export class Ledger {
     return added;
   }
 
-  setFollowUpStatus(ids: string[], status: FollowUp["status"]): FollowUp[] {
+  setFollowUpStatus(
+    ids: string[],
+    status: FollowUp["status"],
+    reasons: Record<string, string> = {},
+  ): FollowUp[] {
     const all = this.followUps();
     const changed = all.filter((u) => ids.includes(u.id));
-    for (const u of changed) u.status = status;
+    for (const u of changed) {
+      u.status = status;
+      if (reasons[u.id]) u.reason = reasons[u.id];
+    }
     if (changed.length) atomicWrite(this.path(LAYOUT.followUps), stringify(all));
     return changed;
   }

@@ -43,6 +43,13 @@ export function clock(iso: string | undefined): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
 }
 
+/** Time-axis labels: HH:MM, or HH:MM:SS when minutes would repeat (a short sprint). */
+export function timeLabels(ticks: number[]): string[] {
+  const full = ticks.map((t) => clock(new Date(t).toISOString()));
+  const short = full.map((l) => l.slice(0, 5));
+  return new Set(short).size === short.length ? short : full;
+}
+
 export const STATUS_LABEL: Record<StoryStatus, string> = {
   draft: "Draft",
   ready: "Ready",
