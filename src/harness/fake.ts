@@ -1,11 +1,14 @@
 // Adapter for bin/mozart-fake-harness.ts, used by tests and dry-run spikes.
 import { execFile } from "node:child_process";
+import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { spawnRun } from "./process.ts";
 import type { Capabilities, HarnessAdapter, HarnessEvent, RunRequest, StreamParser, Usage } from "./types.ts";
 
-export const FAKE_HARNESS_BIN = fileURLToPath(new URL("../../bin/mozart-fake-harness.ts", import.meta.url));
+export const FAKE_HARNESS_BIN = fileURLToPath(
+  new URL(`../../bin/mozart-fake-harness${extname(import.meta.url)}`, import.meta.url),
+);
 
 export class FakeStreamParser implements StreamParser {
   private final = "";

@@ -4,3 +4,4 @@ node_modules/
 .mozart/index.sqlite
 .mozart/runs/*/transcript.jsonl
 *.log
+dist/

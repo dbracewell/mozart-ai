@@ -28,6 +28,8 @@ Status: **Phase 5 (breadth) closed** (December 2026). `mozart init â†’ chat pm â
 
 **Using Mozart:** [GUIDE.md](GUIDE.md) walks through it step by step, from installing to running several sprints.
 
+Install: `npm install -g mozart-ai` (Node 26 or later).
+
 Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
 
 Try the dashboard without spending tokens: `node bin/mozart-demo.ts /tmp/demo` builds a project whose team runs on the fake harness, then `node src/cli/mozart.ts serve --cwd /tmp/demo --open`.

@@ -11,7 +11,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { parseDocument, stringify } from "yaml";
 import { loadContext } from "../src/cli/runtime.ts";
 import { initProject } from "../src/init.ts";
@@ -91,7 +91,7 @@ writeFileSync(
         checks: [{ outcomes: ["success"], pendingPolls: 2 }],
       }),
     );
-    const bin = fileURLToPath(new URL("./mozart-fake-forge.ts", import.meta.url));
+    const bin = fileURLToPath(new URL(`./mozart-fake-forge${extname(import.meta.url)}`, import.meta.url));
     const cli = join(forge, "gh");
     writeFileSync(
       cli,

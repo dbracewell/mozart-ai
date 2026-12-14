@@ -13,7 +13,7 @@ This guide takes you from installing Mozart to running several sprints. The [REA
 
 **You need:**
 
-- **Node 26 or later.** Mozart runs its TypeScript directly, with no build step.
+- **Node 26 or later.**
 - **git.**
 - **At least one harness CLI, signed in.** Mozart drives these; it never calls a model API itself.
 
@@ -24,7 +24,13 @@ This guide takes you from installing Mozart to running several sprints. The [REA
   | Codex CLI (`codex`) | optional | `codex login` (ChatGPT account) |
   | OpenCode (`opencode`) | optional | `opencode auth login` |
 
-**Set up Mozart:**
+**Install Mozart** from npm:
+
+```sh
+npm install -g mozart-ai    # installs the mozart and mozart-demo commands
+```
+
+Or run it from a clone of the repository, with no build step:
 
 ```sh
 git clone <mozart repository> ~/mozart
@@ -45,7 +51,7 @@ Each harness shows `ready` or says what is missing. If you don't have agy, put t
 The demo builds a project whose whole team is the fake harness. It replays scripted turns, so it costs nothing and needs no sign-in.
 
 ```sh
-node ~/mozart/bin/mozart-demo.ts /tmp/mozart-demo
+mozart-demo /tmp/mozart-demo    # from a clone: node ~/mozart/bin/mozart-demo.ts
 mozart serve --cwd /tmp/mozart-demo --open
 ```
 

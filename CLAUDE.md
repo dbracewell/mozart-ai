@@ -8,7 +8,7 @@ Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (vis
 
 ## Commands
 
-TypeScript on Node ≥ 26, run directly through Node's type stripping: there is no build step, and `tsc` only typechecks.
+TypeScript on Node ≥ 26, run directly through Node's type stripping: there is no build step for development, and `tsc` only typechecks. Only the npm package is compiled (`npm run build`, `tsconfig.build.json`); code that finds a sibling file by path must use the running file's extension (`extname(import.meta.url)`), as the bin paths do.
 
 ```sh
 npm test                       # unit + integration (fake harness, temp git repos; no model calls)
@@ -22,6 +22,8 @@ npm run spike:harness          # Phase 0 reliability spike (real runs; flags --r
 npm run spike:merge            # Phase 0 parallel worktree + merge spike (real runs)
 node src/cli/mozart.ts --help  # init, config, chat pm, approve, plan, run, serve, answer/allow/retry/cancel, status, board, report, search, retro, prompt-notes, prompt show, leaderboard, portfolio
 node bin/mozart-demo.ts <dir> [--forge]  # a fake-harness demo project for the dashboard (then `mozart serve --cwd <dir>`), with an A/B experiment and stacked branches; --forge merges through a fake GitHub
+npm run build                  # the npm package (mozart-ai) in dist/: compiled JS, since Node will not strip types under node_modules; publish with `npm publish ./dist`
+npm run pack:check             # build, pack, install the tarball in a temp folder, run help/config/demo/serve from it
 node src/cli/mozart.ts portfolio serve  # a read-only page over the projects in ~/.config/mozart/portfolio.yaml (MOZART_CONFIG_DIR overrides it)
 ```
 

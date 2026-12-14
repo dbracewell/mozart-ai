@@ -6,7 +6,7 @@ import { MCP_SERVER_NAME, PROPOSED_LEARNINGS } from "../memory/mcp.ts";
 import { learningTags } from "../memory/learnings.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { ActivityLog } from "./activity.ts";
-import { join, relative, resolve } from "node:path";
+import { extname, join, relative, resolve } from "node:path";
 import type { Agent } from "../config/team.ts";
 import type { ProjectConfig } from "../config/project.ts";
 import { runAgent, type AgentRunOutcome } from "../harness/run.ts";
@@ -314,7 +314,9 @@ function memoryServerConfig(
   return path;
 }
 
-const MEMORY_SERVER_BIN = fileURLToPath(new URL("../../bin/mozart-memory-mcp.ts", import.meta.url));
+const MEMORY_SERVER_BIN = fileURLToPath(
+  new URL(`../../bin/mozart-memory-mcp${extname(import.meta.url)}`, import.meta.url),
+);
 
 /** Learnings the agent proposed through the memory server during the run. */
 function readProposed(dir: string): { text: string; tags: string[] }[] {
