@@ -72,6 +72,11 @@ export const ProjectConfigSchema = z.object({
       /** Points one sprint takes; the rest of the backlog waits for the next. */
       sprint_points: z.number().int().positive().default(40),
       max_retries: z.number().int().nonnegative().default(2),
+      /**
+       * Stacked branches (docs/04, "Dependency policy"): a story may start once its one unmerged
+       * dependency is implemented and in review, branching from that dependency's branch.
+       */
+      stacked_branches: z.boolean().default(false),
       max_review_cycles: z.number().int().nonnegative().default(2),
       /** Repair rounds for an invalid backlog before `mozart plan` gives up. */
       max_backlog_repairs: z.number().int().nonnegative().default(2),

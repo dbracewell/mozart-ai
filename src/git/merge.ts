@@ -49,7 +49,7 @@ export function runShell(cwd: string, command: string, timeoutSec = 600): Promis
   });
 }
 
-async function conflictedFiles(cwd: string): Promise<string[]> {
+export async function conflictedFiles(cwd: string): Promise<string[]> {
   const out = await git(cwd, ["diff", "--name-only", "--diff-filter=U"]);
   return out.split("\n").filter(Boolean).sort();
 }

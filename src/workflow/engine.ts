@@ -7,7 +7,13 @@ import { allowedCommands } from "../config/project.ts";
 import { agentsFor, armMatches, ROLE, type Agent, type Experiment, type Team } from "../config/team.ts";
 import { capTail, ContextBroker } from "../context/broker.ts";
 import { git, gitTry } from "../git/git.ts";
-import { finishConflictResolution, mergeStory, prepareConflictResolution, runShell } from "../git/merge.ts";
+import {
+  conflictedFiles,
+  finishConflictResolution,
+  mergeStory,
+  prepareConflictResolution,
+  runShell,
+} from "../git/merge.ts";
 import { commitAll, createStoryWorktree, removeWorktree, type StoryWorktree } from "../git/worktree.ts";
 import { byNaturalId } from "../ledger/ledger.ts";
 import type { Story, StoryNote } from "../ledger/schemas.ts";
@@ -45,6 +51,8 @@ type Action =
   | { kind: "merge" };
 
 const now = (): string => new Date().toISOString();
+/** A dependency in one of these has its work implemented and tested: stacked mode may build on it. */
+const STACKABLE: Story["status"][] = ["in_review", "verified", "merging"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Engine {
@@ -347,6 +355,34 @@ export class Engine {
     });
   }
 
+  /**
+   * Stacked mode: the one unmerged dependency a ready story may start on, once that dependency is
+   * implemented with its tests passing (in review or later). Two unmerged dependencies: none, since
+   * a branch has one base.
+   */
+  private stackOn(s: Story): Story | undefined {
+    if (!this.project.workflow.stacked_branches) return undefined;
+    const open = s.depends_on
+      .map((d) => this.stories.get(d) ?? this.safeRead(d))
+      .filter((dep) => dep?.status !== "done" && dep?.status !== "merged");
+    if (open.length !== 1) return undefined;
+    const dep = open[0];
+    return dep && dep.branch && STACKABLE.includes(dep.status) ? dep : undefined;
+  }
+
+  /** May the story start (or restart)? Its dependencies merged, or stacked mode lets it. */
+  private depsReady(s: Story): boolean {
+    if (this.depsMerged(s)) return true;
+    // Already stacked (a retry, say): its worktree has its base, whatever the dependency does now.
+    if (s.stacked_on && this.worktreeOf(s)) return true;
+    return !!this.stackOn(s);
+  }
+
+  /** What the story's own work is measured against: its stack base while stacked, else integration. */
+  private base(s: Story): string {
+    return s.stacked_on?.sha ?? this.integration;
+  }
+
   private safeRead(id: string): Story | undefined {
     try {
       return this.ledger.readStory(id);
@@ -388,7 +424,7 @@ export class Engine {
   private nextAction(s: Story): Action | undefined {
     switch (s.status) {
       case "ready":
-        if (!this.depsMerged(s)) return undefined;
+        if (!this.depsReady(s)) return undefined;
       // falls through
       case "changes_requested": {
         const role = s.roles[0] ?? ROLE.engineer;
@@ -410,7 +446,8 @@ export class Engine {
         return a && { kind: "conflict", agent: a };
       }
       case "verified":
-        return this.merging ? undefined : { kind: "merge" };
+        // A stacked story merges after its base, so integration gets them in dependency order.
+        return this.merging || !this.depsMerged(s) ? undefined : { kind: "merge" };
       default:
         return undefined;
     }
@@ -617,6 +654,7 @@ export class Engine {
   private async ensureWorktree(s: Story): Promise<{ wt: StoryWorktree; setupError?: string }> {
     const existing = this.worktreeOf(s);
     if (existing) return { wt: existing };
+    const dep = this.depsMerged(s) ? undefined : this.stackOn(s);
     const wt = await this.gitLock.run(async () => {
       const path = join(this.ledger.repo, ".worktrees", s.id);
       if (existsSync(path)) {
@@ -624,10 +662,18 @@ export class Engine {
         rmSync(path, { recursive: true, force: true });
         await git(this.ledger.repo, ["worktree", "prune"]);
       }
-      return createStoryWorktree(this.ledger.repo, s, this.integration, {
-        prefix: this.project.git.branch_prefix,
-      });
+      let base = this.integration;
+      if (dep) {
+        base = (await git(this.ledger.repo, ["rev-parse", `refs/heads/${dep.branch!}`])).trim();
+        s.stacked_on = { story: dep.id, sha: base };
+      } else s.stacked_on = undefined;
+      return createStoryWorktree(this.ledger.repo, s, base, { prefix: this.project.git.branch_prefix });
     });
+    if (s.stacked_on)
+      this.ledger.appendEvent("story.stacked", {
+        story: s.id,
+        data: { on: s.stacked_on.story, sha: s.stacked_on.sha },
+      });
     s.branch = wt.branch;
     s.worktree = relative(this.ledger.repo, wt.path);
     this.save(s);
@@ -728,7 +774,7 @@ export class Engine {
     }
 
     await commitAll(wt.path, `${s.id}: ${s.title}`);
-    const ahead = await git(wt.path, ["rev-list", "--count", `${this.integration}..HEAD`]);
+    const ahead = await git(wt.path, ["rev-list", "--count", `${this.base(s)}..HEAD`]);
     if (Number(ahead.trim()) === 0)
       return this.fail(s, res, "implement", "the engineer reported done but committed no changes");
     const testError = await this.runTests(wt.path);
@@ -737,7 +783,7 @@ export class Engine {
       return this.fail(s, res, "implement", "tests fail");
     }
     s.summary = ar.summary;
-    s.files_changed = (await git(wt.path, ["diff", "--name-only", `${this.integration}...HEAD`]))
+    s.files_changed = (await git(wt.path, ["diff", "--name-only", `${this.base(s)}...HEAD`]))
       .split("\n")
       .filter(Boolean);
     this.to(s, "in_review", ar.summary.slice(0, 200));
@@ -775,8 +821,8 @@ export class Engine {
   private async review(s: Story, agent: Agent, role: string): Promise<void> {
     const wt = this.worktreeOf(s);
     if (!wt) return this.crashed(s, new Error("story in review has no worktree"));
-    const diff = await git(wt.path, ["diff", `${this.integration}...HEAD`]);
-    const stat = await git(wt.path, ["diff", "--stat", `${this.integration}...HEAD`]);
+    const diff = await git(wt.path, ["diff", `${this.base(s)}...HEAD`]);
+    const stat = await git(wt.path, ["diff", "--stat", `${this.base(s)}...HEAD`]);
     // An auditor changes nothing, so it reviews a detached copy and the tester keeps the worktree.
     const audit = agent.profile.writePaths.length === 0;
     const auditPath = audit ? await this.auditWorktree(s, wt, role) : undefined;
@@ -930,6 +976,26 @@ export class Engine {
     this.to(s, "merging");
     const wt = this.worktreeOf(s);
     if (!wt) throw new Error("verified story has no worktree");
+    if (s.stacked_on) {
+      // Its base has merged (perhaps squashed): replay only this story's own commits onto integration.
+      const upstream = s.stacked_on.sha;
+      const files = await this.gitLock.run(async () => {
+        // Already replayed (an engine stopped before saving): the old base is no longer in the branch.
+        if (!(await gitTry(wt.path, ["merge-base", "--is-ancestor", upstream, "HEAD"])).ok) return [];
+        const r = await gitTry(wt.path, ["rebase", "-q", "--onto", this.integration, upstream]);
+        if (r.ok) return [];
+        const conflicted = await conflictedFiles(wt.path);
+        await gitTry(wt.path, ["rebase", "--abort"]);
+        return conflicted.length ? conflicted : ["(rebase failed)"];
+      });
+      this.ledger.appendEvent("story.unstacked", {
+        story: s.id,
+        data: { from: s.stacked_on.story, ok: !files.length },
+      });
+      s.stacked_on = undefined;
+      this.save(s);
+      if (files.length) return this.conflicted(s, files);
+    }
     if (this.provider) return this.mergeThroughForge(s, wt);
     const out = await this.gitLock.run(() =>
       mergeStory(this.ledger.repo, wt, {

@@ -2,6 +2,7 @@
 import { useState } from "preact/hooks";
 import { boardColumns } from "../lib/board.ts";
 import { ago, roleLabel, usd } from "../lib/format.ts";
+import { armLabel } from "../lib/leaderboard.ts";
 import type { StoryCard } from "../lib/types.ts";
 import { useStore } from "../store.ts";
 import { html, PrPill, StatusPill } from "../ui.ts";
@@ -17,6 +18,14 @@ function Card({ s, critical }: { s: StoryCard; critical: boolean }) {
       ${critical ? html`<span class="tag crit" title="on the critical path">critical</span>` : null}
       ${s.pr ? html`<${PrPill} pr=${s.pr} />` : null}
       ${s.role ? html`<span class="tag" title="implemented by">${roleLabel(s.role)}</span>` : null}
+      ${
+        s.stackedOn
+          ? html`<span class="tag" title=${`branched from ${s.stackedOn} before it merged; merges after it`}
+              >on ${s.stackedOn}</span
+            >`
+          : null
+      }
+      ${s.arm ? html`<span class="tag" title="A/B experiment arm">${armLabel(s.arm)}</span>` : null}
     </div>
     <div class="sc-foot">
       <span>${s.active ? html`<b>${s.active.agent}</b> · ${s.active.kind}` : (s.assignee ?? "")}</span>
