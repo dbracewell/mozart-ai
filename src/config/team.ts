@@ -118,9 +118,10 @@ export interface Team {
 
 /** Does `arm` ("harness" or "harness/model") describe a run on `harness` with `model`? */
 export function armMatches(arm: string, harness: string, model: string | undefined): boolean {
-  const i = arm.indexOf("/");
-  if (i < 0) return arm === harness;
-  return arm.slice(0, i) === harness && arm.slice(i + 1) === (model ?? "");
+  if (arm === harness) return true;
+  // Compared against the agent's harness rather than split at the first "/": a fake harness id is
+  // a path, and an OpenCode model has slashes of its own (github-copilot/claude-sonnet-5.5).
+  return arm.startsWith(`${harness}/`) && arm.slice(harness.length + 1) === (model ?? "");
 }
 
 export interface Experiment {

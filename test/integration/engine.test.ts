@@ -184,6 +184,67 @@ describe("engine", () => {
     expect(agents).toEqual(["engineer-3", "engineer-1"]);
   });
 
+  describe("A/B experiments", () => {
+    // engineer-1 and engineer-2 on model "a", engineer-3 on model "b"
+    const TEAM = `  engineer:
+    count: 3
+    agents: [{ name: engineer-1, model: a }, { name: engineer-2, model: a }, { name: engineer-3, model: b }]
+`;
+    const arms = (p: FakeProject) => {
+      const h = p.team.agents[0]!.harness;
+      p.team.experiments = [{ id: "ab", role: "engineer", arms: [`${h}/a`, `${h}/b`] }];
+      return h;
+    };
+
+    it("splits stories between the arms by points and only lets an arm's agents implement them", async () => {
+      const stories: StorySpec[] = [
+        { id: "S-001", estimate: 3 },
+        { id: "S-002", estimate: 1 },
+        { id: "S-003", estimate: 1 },
+        { id: "S-004", estimate: 2 },
+      ];
+      const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {
+        ...OPTS,
+        team: TEAM,
+      });
+      const h = arms(p);
+      const { res } = await run(p);
+      expect(res.status).toBe("done");
+      const arm = Object.fromEntries(
+        p.ledger.stories().map((s) => [s.id, s.experiment?.arm.slice(h.length + 1)]),
+      );
+      // Arm loads in points: S-001 → a (tie, first arm: a 3); S-002 → b (b 1); S-003 waits for
+      // engineer-3 rather than take arm a, then → b (b 2); S-004 → b (2 < 3).
+      expect(arm).toEqual({ "S-001": "a", "S-002": "b", "S-003": "b", "S-004": "b" });
+      for (const r of p.ledger.runs().filter((r) => r.kind === "implement"))
+        expect(r.agent === "engineer-3").toBe(arm[r.story!] === "b");
+      expect(p.ledger.events().filter((e) => e.type === "experiment.assigned")).toHaveLength(4);
+    });
+
+    it("counts earlier assignments after a restart, and stops assigning once closed", async () => {
+      const stories: StorySpec[] = [
+        { id: "S-001", estimate: 2 },
+        { id: "S-002", estimate: 2 },
+        { id: "S-003" },
+      ];
+      const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {
+        ...OPTS,
+        team: TEAM,
+      });
+      const h = arms(p);
+      // An earlier engine gave a 5-point story to arm a.
+      const old = p.ledger.readStory("S-003");
+      old.experiment = { id: "ab", arm: `${h}/a` };
+      old.estimate = 5;
+      p.ledger.writeStory(old);
+      p.team.experiments[0]!.until = 2;
+      await run(p);
+      const arm = (id: string) => p.ledger.readStory(id).experiment?.arm.slice(h.length + 1);
+      // S-001 → b (0 < 5); then 2 stories are assigned: closed, S-002 goes to anyone.
+      expect([arm("S-001"), arm("S-002"), arm("S-003")]).toEqual(["b", undefined, "a"]);
+    });
+  });
+
   it("respects max_parallel_runs", async () => {
     const stories = [{ id: "S-001" }, { id: "S-002" }, { id: "S-003" }];
     const p = await sprintProject({ turns: stories.map((s) => eng(s.id)) }, stories, {

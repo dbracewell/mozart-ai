@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { allowedCommands } from "../config/project.ts";
-import { agentsFor, ROLE, type Agent, type Team } from "../config/team.ts";
+import { agentsFor, armMatches, ROLE, type Agent, type Experiment, type Team } from "../config/team.ts";
 import { capTail, ContextBroker } from "../context/broker.ts";
 import { git, gitTry } from "../git/git.ts";
 import { finishConflictResolution, mergeStory, prepareConflictResolution, runShell } from "../git/merge.ts";
@@ -38,7 +38,7 @@ export interface EngineSummary {
 }
 
 type Action =
-  | { kind: "implement"; agent: Agent }
+  | { kind: "implement"; agent: Agent; assign?: { id: string; arm: string } }
   | { kind: "review"; agent: Agent; role: string }
   | { kind: "triage"; agent: Agent }
   | { kind: "conflict"; agent: Agent }
@@ -64,6 +64,8 @@ export class Engine {
   /** When each agent last started a run: work goes to the agent idle longest, so every agent gets some. */
   private lastStarted = new Map<string, number>();
   private running = new Map<string, number>();
+  /** A/B experiments: points and stories assigned to each arm so far (`<experiment>|<arm>`). */
+  private armLoad = new Map<string, { points: number; stories: number }>();
   private merging = false;
   private stopping = false;
   private budgetHit = false;
@@ -94,6 +96,34 @@ export class Engine {
       const t = Date.parse(r.started_at);
       if (t > (this.lastStarted.get(r.agent) ?? -1)) this.lastStarted.set(r.agent, t);
     }
+    // Earlier assignments count too, across sprints, so the arms stay balanced over the experiment.
+    for (const s of rt.ledger.stories())
+      if (s.experiment) this.addLoad(s.experiment.id, s.experiment.arm, s.estimate);
+  }
+
+  private addLoad(id: string, arm: string, points: number): void {
+    const k = `${id}|${arm}`;
+    const l = this.armLoad.get(k) ?? { points: 0, stories: 0 };
+    this.armLoad.set(k, { points: l.points + points, stories: l.stories + 1 });
+  }
+
+  /**
+   * The experiment arm a story's implementer must come from, if its role has an open experiment:
+   * the story's own arm once assigned, else the arm with the fewest points so far (then the fewest
+   * stories, then the first listed). `assign` says the story has no arm yet.
+   */
+  private armFor(s: Story, role: string): { x: Experiment; arm: string; assign: boolean } | undefined {
+    const x = this.team.experiments.find((e) => e.role === role);
+    if (!x) return undefined;
+    if (s.experiment)
+      return s.experiment.id === x.id ? { x, arm: s.experiment.arm, assign: false } : undefined;
+    const load = (arm: string) => this.armLoad.get(`${x.id}|${arm}`) ?? { points: 0, stories: 0 };
+    const assigned = x.arms.reduce((n, arm) => n + load(arm).stories, 0);
+    if (x.until !== undefined && assigned >= x.until) return undefined; // closed
+    const arm = [...x.arms].sort(
+      (a, b) => load(a).points - load(b).points || load(a).stories - load(b).stories,
+    )[0]!;
+    return { x, arm, assign: true };
   }
 
   /** Polls waiting PRs now instead of at their next interval (the human approved one, say). */
@@ -329,12 +359,15 @@ export class Engine {
     return [...this.running.values()].reduce((a, b) => a + b, 0);
   }
 
-  private freeAgent(role: string, preferHarness?: string): Agent | undefined {
+  private freeAgent(role: string, preferHarness?: string, arm?: string): Agent | undefined {
     if (this.runningTotal() >= this.team.maxParallelRuns) return undefined;
     if ((this.running.get(role) ?? 0) >= (this.team.roleLimits[role] ?? 1)) return undefined;
     const t = Date.now();
     const free = agentsFor(this.team, role).filter(
-      (a) => !this.busy.has(a.name) && (this.pausedUntil.get(a.harness) ?? 0) <= t,
+      (a) =>
+        !this.busy.has(a.name) &&
+        (this.pausedUntil.get(a.harness) ?? 0) <= t &&
+        (!arm || armMatches(arm, a.harness, a.model)),
     );
     // Never-used agents first (in team order), then the one idle longest: a fixed order would leave
     // the last agents of a mixed team (say engineer-3 on another harness) without work.
@@ -358,8 +391,13 @@ export class Engine {
         if (!this.depsMerged(s)) return undefined;
       // falls through
       case "changes_requested": {
-        const a = this.freeAgent(s.roles[0] ?? ROLE.engineer, s.session?.harness);
-        return a && { kind: "implement", agent: a };
+        const role = s.roles[0] ?? ROLE.engineer;
+        // In an experiment the story waits for an agent of its arm rather than skew the comparison.
+        const ab = this.armFor(s, role);
+        const a = this.freeAgent(role, s.session?.harness, ab?.arm);
+        return (
+          a && { kind: "implement", agent: a, assign: ab?.assign ? { id: ab.x.id, arm: ab.arm } : undefined }
+        );
       }
       case "blocked": {
         if (s.awaiting_human) return undefined;
@@ -367,7 +405,8 @@ export class Engine {
         return a && { kind: "triage", agent: a };
       }
       case "conflict": {
-        const a = this.freeAgent(s.roles[0] ?? ROLE.engineer);
+        const role = s.roles[0] ?? ROLE.engineer;
+        const a = this.freeAgent(role, undefined, this.armFor(s, role)?.arm);
         return a && { kind: "conflict", agent: a };
       }
       case "verified":
@@ -424,6 +463,21 @@ export class Engine {
   private launch(s: Story, action: Action): void {
     const key = action.kind === "review" ? `${s.id}:${action.role}` : s.id;
     const agent = action.kind === "merge" ? undefined : action.agent;
+    if (action.kind === "implement" && action.assign) {
+      // Recorded before anything awaits, so the next story scheduled in this pass sees the new balance.
+      s.experiment = action.assign;
+      this.addLoad(action.assign.id, action.assign.arm, s.estimate);
+      this.ledger.appendEvent("experiment.assigned", {
+        story: s.id,
+        data: {
+          experiment: action.assign.id,
+          arm: action.assign.arm,
+          agent: action.agent.name,
+          points: s.estimate,
+        },
+      });
+      this.save(s);
+    }
     if (agent) {
       this.busy.add(agent.name);
       this.lastStarted.set(agent.name, Date.now());

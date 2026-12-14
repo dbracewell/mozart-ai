@@ -162,5 +162,9 @@ describe("leaderboard", () => {
     expect(armMatches("claude-code/sonnet", "claude-code", "sonnet")).toBe(true);
     expect(armMatches("claude-code/sonnet", "claude-code", "opus")).toBe(false);
     expect(armMatches("claude-code/sonnet", "claude-code", undefined)).toBe(false);
+    expect(
+      armMatches("opencode/github-copilot/claude-sonnet-5.5", "opencode", "github-copilot/claude-sonnet-5.5"),
+    ).toBe(true);
+    expect(armMatches("fake:/tmp/s.json/a", "fake:/tmp/s.json", "a")).toBe(true);
   });
 });

@@ -80,6 +80,7 @@ export interface StorySpec {
   areas?: string[];
   accepted_risks?: string[];
   title?: string;
+  estimate?: number;
   /** The implementing role first (default engineer). */
   roles?: string[];
 }
