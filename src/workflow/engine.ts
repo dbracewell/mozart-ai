@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 // `mozart run`: the sprint loop (docs/04-workflow.md, "Phase 3 - Execute" to "Phase 5 - Merge").
 // Each story's next step follows from its status, so the loop can stop at any point (Ctrl-C, crash,
 // budget, nothing left to do) and resume from the ledger.
@@ -367,7 +368,46 @@ export class Engine {
       .filter((dep) => dep?.status !== "done" && dep?.status !== "merged");
     if (open.length !== 1) return undefined;
     const dep = open[0];
-    return dep && dep.branch && STACKABLE.includes(dep.status) ? dep : undefined;
+    if (!dep || !dep.branch || !STACKABLE.includes(dep.status)) return undefined;
+    // The base must already hold the merged dependencies: a dependency branch cut before one of them
+    // merged lacks its work (sprint 6: S-047 stacked on S-044 without S-046's endpoint). A squash
+    // merge's commit is on integration, so ask whether that commit is in the base's history.
+    const merged = s.depends_on
+      .map((d) => this.stories.get(d) ?? this.safeRead(d))
+      .filter((m) => m && m.id !== dep.id);
+    return merged.every((m) => m?.merged_sha && this.contains(dep.branch!, m.merged_sha)) ? dep : undefined;
+  }
+
+  private containsCache = new Map<string, boolean>();
+
+  /** Is `sha` in `branch`'s history? Synchronous (scheduling is), cached per branch tip. */
+  private contains(branch: string, sha: string): boolean {
+    let tip: string;
+    try {
+      tip = execFileSync("git", ["rev-parse", `refs/heads/${branch}`], {
+        cwd: this.ledger.repo,
+        stdio: "pipe",
+      })
+        .toString()
+        .trim();
+    } catch {
+      return false;
+    }
+    const key = `${sha}|${tip}`;
+    let hit = this.containsCache.get(key);
+    if (hit === undefined) {
+      try {
+        execFileSync("git", ["merge-base", "--is-ancestor", sha, tip], {
+          cwd: this.ledger.repo,
+          stdio: "pipe",
+        });
+        hit = true;
+      } catch {
+        hit = false;
+      }
+      this.containsCache.set(key, hit);
+    }
+    return hit;
   }
 
   /** May the story start (or restart)? Its dependencies merged, or stacked mode lets it. */
@@ -711,6 +751,14 @@ export class Engine {
     s.assignee = agent.name;
     const { wt, setupError } = await this.ensureWorktree(s);
     if (setupError) return this.fail(s, undefined, "setup", setupError);
+    if (s.stacked_on && this.depsMerged(s)) {
+      // Restarted after its base merged (a retry, a fix): work on integration, with everything merged
+      // since, rather than on the old base. On a conflict it stays stacked and merge() deals with it.
+      if (!(await this.unstack(s, wt)).length) {
+        s.stacked_on = undefined;
+        this.save(s);
+      }
+    }
 
     const pending = s.notes.filter((n) => !n.delivered);
     const resume =
@@ -977,21 +1025,7 @@ export class Engine {
     const wt = this.worktreeOf(s);
     if (!wt) throw new Error("verified story has no worktree");
     if (s.stacked_on) {
-      // Its base has merged (perhaps squashed): replay only this story's own commits onto integration.
-      const upstream = s.stacked_on.sha;
-      const files = await this.gitLock.run(async () => {
-        // Already replayed (an engine stopped before saving): the old base is no longer in the branch.
-        if (!(await gitTry(wt.path, ["merge-base", "--is-ancestor", upstream, "HEAD"])).ok) return [];
-        const r = await gitTry(wt.path, ["rebase", "-q", "--onto", this.integration, upstream]);
-        if (r.ok) return [];
-        const conflicted = await conflictedFiles(wt.path);
-        await gitTry(wt.path, ["rebase", "--abort"]);
-        return conflicted.length ? conflicted : ["(rebase failed)"];
-      });
-      this.ledger.appendEvent("story.unstacked", {
-        story: s.id,
-        data: { from: s.stacked_on.story, ok: !files.length },
-      });
+      const files = await this.unstack(s, wt);
       s.stacked_on = undefined;
       this.save(s);
       if (files.length) return this.conflicted(s, files);
@@ -1007,6 +1041,28 @@ export class Engine {
     if (out.status === "merged") return this.merged(s, wt, out.sha);
     if (out.status === "conflict") return this.conflicted(s, out.files);
     this.testsFailedOnIntegration(s, out.output);
+  }
+
+  /**
+   * A stacked story whose base has merged (perhaps squashed): replays only its own commits onto
+   * integration. Returns the conflicting files ([] on success, the rebase aborted otherwise).
+   */
+  private async unstack(s: Story, wt: StoryWorktree): Promise<string[]> {
+    const upstream = s.stacked_on!.sha;
+    const files = await this.gitLock.run(async () => {
+      // Already replayed (an engine stopped before saving): the old base is no longer in the branch.
+      if (!(await gitTry(wt.path, ["merge-base", "--is-ancestor", upstream, "HEAD"])).ok) return [];
+      const r = await gitTry(wt.path, ["rebase", "-q", "--onto", this.integration, upstream]);
+      if (r.ok) return [];
+      const conflicted = await conflictedFiles(wt.path);
+      await gitTry(wt.path, ["rebase", "--abort"]);
+      return conflicted.length ? conflicted : ["(rebase failed)"];
+    });
+    this.ledger.appendEvent("story.unstacked", {
+      story: s.id,
+      data: { from: s.stacked_on!.story, ok: !files.length },
+    });
+    return files;
   }
 
   private async merged(s: Story, wt: StoryWorktree, sha: string, how?: string): Promise<void> {

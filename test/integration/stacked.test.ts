@@ -86,7 +86,7 @@ describe("stacked branches", () => {
     expect(forge.git("show", "--name-only", "--format=", "mozart/integration")).toBe("src/S-002.txt");
   });
 
-  it("does not stack on two unmerged dependencies, and waits for merges when the option is off", async () => {
+  it("does not stack on two unmerged dependencies, nor on a branch without a merged one, and waits for merges when the option is off", async () => {
     const two: StorySpec[] = [
       { id: "S-001", needs: ["tester"] },
       { id: "S-002", needs: ["tester"] },
@@ -98,11 +98,11 @@ describe("stacked branches", () => {
       STACKED,
     );
     expect((await new Engine(p.rt, p.team).run()).status).toBe("done");
-    // Not while both are unmerged; once the first merges, it stacks on the other.
-    const [first, second] = ["S-001", "S-002"].sort((a, b) => times(p, a).merged - times(p, b).merged);
-    expect(times(p, "S-003").started).toBeGreaterThan(times(p, first!).merged);
-    const stacked = p.ledger.events().filter((e) => e.type === "story.stacked");
-    expect(stacked.map((e) => [e.story, e.data?.on])).toEqual([["S-003", second]]);
+    // Not while both are unmerged. Nor once the first merges: the other's branch was cut before that
+    // merge, so it lacks the first one's work (the round 2 exit run: S-047 on S-044 without S-046).
+    const last = Math.max(times(p, "S-001").merged, times(p, "S-002").merged);
+    expect(times(p, "S-003").started).toBeGreaterThan(last);
+    expect(p.ledger.events().filter((e) => e.type === "story.stacked")).toEqual([]);
 
     const off = await sprintProject({ turns: [TESTER, eng("S-001"), eng("S-002")] }, CHAIN, OPTS);
     expect((await new Engine(off.rt, off.team).run()).status).toBe("done");
