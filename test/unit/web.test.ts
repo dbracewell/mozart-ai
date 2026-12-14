@@ -261,6 +261,10 @@ describe("leaderboard labels", () => {
     expect(harnessLabel({ harness: "fake:/x/scenario.json", model: "" })).toBe("fake");
     expect(armLabel("claude-code/sonnet")).toBe("claude-code · sonnet");
     expect(armLabel("codex")).toBe("codex");
+    expect(armLabel("fake:/tmp/d/.mozart/demo-scenario.json/gpt-5")).toBe("fake · gpt-5");
+    expect(armLabel("opencode/github-copilot/claude-sonnet-5.5")).toBe(
+      "opencode · github-copilot/claude-sonnet-5.5",
+    );
     expect(costLabel(0.4, "notional")).toBe("$0.40 (list)");
     expect(costLabel(0.4, "billed")).toBe("$0.40");
     expect(costLabel(0.4, "mixed")).toBe("$0.40 (partial)");
@@ -296,6 +300,7 @@ describe("leaderboard labels", () => {
 describe("portfolio", () => {
   const p = (name: string, extra: Record<string, unknown> = {}) => ({
     dir: `/w/${name}`,
+    shownDir: `/w/${name}`,
     name,
     storiesDone: 0,
     storiesTotal: 0,
@@ -304,6 +309,8 @@ describe("portfolio", () => {
     needsYou: 0,
     sprintCostUsd: 0,
     projectCost: "-",
+    projectCostUsd: 0,
+    costBasis: "none" as const,
     ...extra,
   });
 

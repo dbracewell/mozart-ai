@@ -119,6 +119,22 @@ roles:
     description: checks changes against the design
 ```
 
+## A/B experiments (Phase 5)
+
+A mixed team can compare harnesses or models on one role. `experiments` in `team.yaml` names the role and two or more arms, each a harness or `harness/model` that some of the role's agents run on:
+
+```yaml
+experiments:
+  - id: codex-ab
+    role: engineer
+    arms: [claude-code/sonnet, codex]
+    until: 20          # optional: stories to assign before the experiment closes
+```
+
+Each story of that role goes to one arm, the first time it is implemented: the arm with the fewest points assigned so far (then the fewest stories, then the first listed). Only that arm's agents implement it, fix it after review and resolve its conflicts; when none of them is free the story waits rather than move to the other arm, which would skew the comparison. The arm is recorded on the story (`experiment`) with an `experiment.assigned` event, so a restarted engine and later sprints keep the balance. One experiment per role.
+
+The **leaderboard** (dashboard Team page, `mozart leaderboard`, the status report) shows every role on every harness and model over the whole project. For implementers: stories, done, first-pass rate, escalations, mean run time, tokens, cost per point and cost, where a story counts for the harness that first implemented it. For reviewers: verdicts, errors and findings per review. Each experiment gets a table with its arms side by side. Every row carries its sample size, and rows with fewer than five are marked too few to compare. Costs keep their basis: list prices on a subscription are marked, and harnesses that report no cost (agy, Codex on a ChatGPT sign-in) say so rather than show $0.
+
 ## Mixed-harness strategy (suggested default)
 
 - Planning roles on the strongest reasoning model available.

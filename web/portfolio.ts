@@ -3,6 +3,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ago, usd } from "./lib/format.ts";
+import { costLabel } from "./lib/leaderboard.ts";
 import { reach, sortProjects } from "./lib/portfolio.ts";
 import type { ProjectSummary } from "./lib/types.ts";
 import { ThemeToggle } from "./theme.ts";
@@ -39,7 +40,7 @@ function Row({ p }: { p: ProjectSummary }) {
   return html`<tr>
     <td>
       ${r.href ? html`<a href=${r.href}><b>${p.name}</b></a>` : html`<b>${p.name}</b>`}
-      <div class="muted small mono">${p.dir}</div>
+      <div class="muted small mono" title=${p.dir}>${p.shownDir}</div>
     </td>
     <td>
       ${p.sprint ? html`${p.sprint.id} <span class="muted">(${p.sprint.status})</span>` : html`<span class="muted">–</span>`}
@@ -49,15 +50,13 @@ function Row({ p }: { p: ProjectSummary }) {
     <td>
       ${
         p.needsYou
-          ? html`<span class="pill tone-warning" title=${p.needsYouText ?? ""}
-                ><i aria-hidden="true"></i>${p.needsYou}</span
-              >
-              <span class="small">${p.needsYouText ?? ""}</span>`
+          ? html`<span class="pill tone-warning"><i aria-hidden="true"></i>${p.needsYou}</span>
+              <div class="small">${p.needsYouText ?? ""}</div>`
           : html`<span class="muted">–</span>`
       }
     </td>
     <td class="num">${p.error ? "–" : usd(p.sprintCostUsd)}</td>
-    <td class="num">${p.error ? "–" : p.projectCost}</td>
+    <td class="num" title=${p.projectCost}>${p.error ? "–" : costLabel(p.projectCostUsd, p.costBasis)}</td>
     <td>${ago(p.lastEventAt)}</td>
     <td>
       <span class=${`pill tone-${r.tone}`}

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A demo project for the dashboard: an approved sprint of eight stories played by the fake harness,
 // slowly enough to watch. One story asks for a permission, one fails until it is escalated, and
-// reviews leave follow-ups.
+// reviews leave follow-ups. Engineers are split by an A/B experiment, and dependent stories stack on
+// their dependency's branch once it is in review.
 //
 //   node bin/mozart-demo.ts <dir> [--forge]   then   node src/cli/mozart.ts serve --cwd <dir> --open
 //
@@ -49,10 +50,19 @@ writeFileSync(
   stringify({
     defaults: { harness, timeout_minutes: 5, stall_minutes: 2 },
     roles: {
-      engineer: { count: 3 },
+      // Two engineers on one "model" and one on another, compared by an A/B experiment.
+      engineer: {
+        count: 3,
+        agents: [
+          { name: "engineer-1", model: "sonnet" },
+          { name: "engineer-2", model: "sonnet" },
+          { name: "engineer-3", model: "gpt-5" },
+        ],
+      },
       tester: { count: 1, harness, permissions: "reviewer" },
       security_engineer: { count: 1, harness, permissions: "reviewer" },
     },
+    experiments: [{ id: "engineers", role: "engineer", arms: [`${harness}/sonnet`, `${harness}/gpt-5`] }],
   }),
 );
 {
@@ -60,6 +70,7 @@ writeFileSync(
   const doc = parseDocument(readFileSync(p, "utf8"));
   doc.setIn(["workflow", "retro"], false);
   doc.setIn(["workflow", "max_retries"], 1);
+  doc.setIn(["workflow", "stacked_branches"], true);
   doc.setIn(["notifications", "desktop"], false);
   if (withForge) {
     const forge = `${dir}.forge`;

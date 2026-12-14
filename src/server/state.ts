@@ -111,6 +111,7 @@ export function buildState(
   serve: ServeStatus,
 ): DashboardState {
   const stories = ledger.stories();
+  const byId = new Map(stories.map((s) => [s.id, s]));
   const sprints = ledger.sprints();
   const sprint = sprints.at(-1);
   const runs = ledger.runs();
@@ -186,7 +187,11 @@ export function buildState(
       areas: s.areas,
       role: s.roles[0] && s.roles[0] !== "engineer" ? s.roles[0] : undefined,
       arm: s.experiment?.arm,
-      stackedOn: s.stacked_on?.story,
+      // Only while the base is unmerged: after that the story merges like any other.
+      stackedOn:
+        s.stacked_on && !["done", "merged"].includes(byId.get(s.stacked_on.story)?.status ?? "")
+          ? s.stacked_on.story
+          : undefined,
       assignee: s.assignee,
       active:
         s.active ??

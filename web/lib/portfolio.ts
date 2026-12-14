@@ -21,7 +21,7 @@ export function reach(p: ProjectSummary): { text: string; tone: Tone; href?: str
     return {
       text: `${p.heldBy} is running`,
       tone: "active",
-      command: `mozart serve --read-only --cwd ${p.dir}`,
+      command: `mozart serve --read-only --cwd ${p.shownDir}`,
     };
-  return { text: "not served", tone: "neutral", command: `mozart serve --cwd ${p.dir}` };
+  return { text: "not served", tone: "neutral", command: `mozart serve --cwd ${p.shownDir}` };
 }

@@ -51,8 +51,15 @@ export function removeProject(dir: string): boolean {
   return true;
 }
 
+/** The directory as shown: under the home folder as `~/…`. */
+export function displayDir(dir: string, home = homedir()): string {
+  return dir === home ? "~" : dir.startsWith(`${home}/`) ? `~${dir.slice(home.length)}` : dir;
+}
+
 export interface ProjectSummary {
   dir: string;
+  /** `dir` with the home folder as `~`, for the page and the commands it shows. */
+  shownDir: string;
   name: string;
   /** Why the project could not be read (moved, deleted, not initialised, a broken ledger). */
   error?: string;
@@ -67,6 +74,8 @@ export interface ProjectSummary {
   sprintCostUsd: number;
   /** Project cost with its basis, as `mozart status` prints it. */
   projectCost: string;
+  projectCostUsd: number;
+  costBasis: "billed" | "notional" | "mixed" | "none";
   lastEventAt?: string;
   /** A `mozart serve` holds the project: its dashboard. */
   served?: { port: number; url: string };
@@ -77,6 +86,7 @@ export interface ProjectSummary {
 export function summarize(dir: string): ProjectSummary {
   const base: ProjectSummary = {
     dir,
+    shownDir: displayDir(dir),
     name: dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir,
     storiesDone: 0,
     storiesTotal: 0,
@@ -85,6 +95,8 @@ export function summarize(dir: string): ProjectSummary {
     needsYou: 0,
     sprintCostUsd: 0,
     projectCost: "-",
+    projectCostUsd: 0,
+    costBasis: "none",
   };
   try {
     const ledger = new Ledger(dir);
@@ -105,9 +117,12 @@ export function summarize(dir: string): ProjectSummary {
       pointsDone: m.pointsDone,
       pointsTotal: m.pointsTotal,
       needsYou: needs.length,
-      needsYouText: needs[0]?.text,
+      // The item without the CLI hint ("  →  mozart retry …"): the page links to the dashboard instead.
+      needsYouText: needs[0]?.text.split(/\s+→\s+/)[0],
       sprintCostUsd: m.sprintCostUsd,
       projectCost: fmtCost(m),
+      projectCostUsd: m.cost.totalUsd,
+      costBasis: m.cost.basis,
       lastEventAt: ledger.events().at(-1)?.ts,
       served:
         owner?.command === "serve" && owner.port

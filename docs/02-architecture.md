@@ -156,6 +156,9 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 | `mozart retro [--sprint id]` | (Phase 4) run a finished sprint's retro again |
 | `mozart prompt-notes [--approve\|--reject\|--retire ids]` | (Phase 4) the retro's prompt notes; forwarded to `serve` when it runs |
 | `mozart prompt show <role>` | (Phase 4) a role's assembled system prompt, with this project's approved notes |
+| `mozart leaderboard [--role r] [--json]` | (Phase 5) each role on each harness and model: first pass, time, tokens, cost, with the sample size; and A/B experiments |
+| `mozart portfolio [add\|remove <dir>]` | (Phase 5) the projects in `~/.config/mozart/portfolio.yaml` (`init` and `serve` add theirs): sprint, stories, needs-you, cost, dashboard |
+| `mozart portfolio serve [--port 4599] [--open]` | (Phase 5) a read-only page over every project, each linking to its own dashboard |
 
 **Phase 2: `mozart serve`.** One long-running process per project serves the dashboard on `127.0.0.1` and runs the engine whenever there is work. When the engine stops (done, needs the human, budget), the loop waits for a wake: a dashboard command, or a change under `.mozart/backlog`. Pause and resume map to `engine.stop()` and the next wake.
 
@@ -164,6 +167,7 @@ Other entities: `Project`, `Feature`, `Epic`, `Sprint`, `Agent` (an instance of 
 - **Live stream.** `GET /api/stream` is server-sent events: new `events.jsonl` lines, the live runs' `activity.jsonl`, PM chat messages and the engine's state, tailed by offset with a short poll, so serve and read-only mode work the same.
 - **Static client.** `web/` is TypeScript (Preact + htm, no bundler). The server strips types per file with `module.stripTypeScriptTypes` (cached by mtime) and maps `/vendor/*` to `node_modules` through an import map.
 - **Notifications** (`src/notify.ts`, `notifications:` in `project.yaml`): desktop (osascript / notify-send) and a Slack/Discord-compatible webhook, for pending gates, stories that need the human, budget stops, finished sprints and reports, once each.
+- **Portfolio (Phase 5).** `mozart portfolio serve` (`src/server/portfolio.ts`) is a separate, smaller server: `GET /api/portfolio` summarizes each listed project from its ledger (`src/portfolio.ts`: sprint, stories and points, needs-you count, cost, last event, and the port from the lock when a `serve` holds it), and `/` serves `web/portfolio.ts`. GET only, loopback only, no token, no commands: each row links to that project's dashboard, or shows the `mozart serve` command to start one. A moved or broken project is an error row.
 - **Several sprints.** Sprint ids increment; `sprint.approved` and `plan.ready` carry the sprint id, so G3 is per sprint; unfinished stories carry over; stories may depend on merged stories from earlier sprints.
 
 ## Agent contract (all roles)

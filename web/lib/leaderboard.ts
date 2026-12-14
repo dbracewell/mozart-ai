@@ -10,6 +10,9 @@ export function harnessLabel(r: { harness: string; model?: string }): string {
 
 /** An experiment arm ("claude-code/sonnet") as a harness label. */
 export function armLabel(arm: string): string {
+  // A fake harness id is a scenario path ending in .json: its model, if any, follows that.
+  const fake = /^fake:.*?\.json(?:\/(.+))?$/.exec(arm);
+  if (fake) return harnessLabel({ harness: "fake", model: fake[1] });
   const i = arm.indexOf("/");
   return i < 0
     ? harnessLabel({ harness: arm })

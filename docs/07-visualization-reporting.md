@@ -9,6 +9,7 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 1. **Web dashboard** (`mozart serve` → `http://127.0.0.1:4600/`), live via server-sent events from the event log and the runs' activity logs.
 2. **CLI** (`mozart status`, `mozart board`, `mozart report`) for terminal users.
 3. **Markdown reports** in `.mozart/reports/` (readable in any editor or forge).
+5. **Portfolio** (Phase 5, `mozart portfolio serve`): one read-only page over every project you run, linking to each project's dashboard.
 4. **Notifications**: desktop notification and a Slack/Discord-compatible webhook for gates, questions, escalations, budget stops, finished sprints and reports (`notifications:` in `project.yaml`). Email is not built.
 
 ## Dashboard views
@@ -18,7 +19,7 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 | **Home / Needs you** | Pending approvals (G1-G3), escalations, questions from agents, budget alerts. One-click approve/answer. |
 | **Board** | Kanban columns by story status (Ready, In progress, In review, Verified, Merged, Blocked). Cards show assignee agent, harness, elapsed time, cost. |
 | **Dependency graph** | DAG of stories coloured by status; waves as columns; critical path highlighted; click for details. |
-| **Team** | Each agent: role, harness/model, current story, utilization, success rate, cost. |
+| **Team** | Each agent: role, harness/model, current story, utilization, success rate, cost. (Phase 5) The leaderboard per role and harness/model, and A/B experiment tables (doc 03). |
 | **Activity** | Live stream of agent events (messages, tool calls, file changes) per run, with drill-down to the full transcript. |
 | **Story detail** | Description, acceptance criteria, history timeline, runs, diffs, review findings, branch/PR links. |
 | **Timeline / Gantt** | Runs over time per agent lane; shows parallelism and idle time. |

@@ -387,6 +387,7 @@ export interface Leaderboard {
 // src/portfolio.ts
 export interface ProjectSummary {
   dir: string;
+  shownDir: string;
   name: string;
   error?: string;
   sprint?: { id: string; status: string };
@@ -398,6 +399,8 @@ export interface ProjectSummary {
   needsYouText?: string;
   sprintCostUsd: number;
   projectCost: string;
+  projectCostUsd: number;
+  costBasis: "billed" | "notional" | "mixed" | "none";
   lastEventAt?: string;
   served?: { port: number; url: string };
   heldBy?: string;

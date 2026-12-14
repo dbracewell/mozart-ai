@@ -3,7 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Engine } from "../../src/workflow/engine.ts";
-import { addProject, listProjects, portfolioSummary, removeProject } from "../../src/portfolio.ts";
+import {
+  addProject,
+  displayDir,
+  listProjects,
+  portfolioSummary,
+  removeProject,
+} from "../../src/portfolio.ts";
 import { PortfolioServer } from "../../src/server/portfolio.ts";
 import { sprintProject } from "../helpers/project.ts";
 import { RESULT_DONE, tempDir } from "../helpers/tmp.ts";
@@ -66,10 +72,17 @@ describe("portfolio", () => {
     });
     expect(ok!.needsYou).toBeGreaterThan(0);
     expect(ok!.needsYouText).toMatch(/S-002/);
+    expect(ok!.needsYouText).not.toMatch(/→/);
     expect(ok!.error).toBeUndefined();
     expect(plain!.error).toMatch(/not a Mozart project/);
     expect(missing!.error).toMatch(/not a Mozart project/);
     expect(bad!.error).toBeTruthy();
+  });
+
+  it("shows directories under the home folder as ~", () => {
+    expect(displayDir("/home/u/prj/a", "/home/u")).toBe("~/prj/a");
+    expect(displayDir("/home/u", "/home/u")).toBe("~");
+    expect(displayDir("/home/user2/a", "/home/u")).toBe("/home/user2/a");
   });
 
   it("serves the summary and the page, read-only", async () => {
