@@ -151,6 +151,7 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
   - **MCP tools are reached through OpenCode's `execute` code tool**, not as tools of their own. The memory server works.
   - **Cost is reported per step.** With Copilot it is a list price, not a bill, so the probe reports the cost basis as notional when the only providers are subscriptions.
   - **OpenCode keeps its sign-ins in a database** (`~/.local/share/opencode/opencode.db`) or the keychain, not in a file Mozart could copy into a container. So OpenCode runs stay on the host under Docker isolation.
+  - **Local models.** A provider defined in the user's `opencode.json` (Ollama, LM Studio, any OpenAI-compatible server) works unchanged: OpenCode merges Mozart's per-run config on top of the user's, and since OpenCode runs on the host it reaches the server at `localhost`. Such a provider has no stored sign-in, so `probe` counts OpenCode as ready when `opencode auth list` shows a credential or, failing that, when `opencode models` lists any model.
 
 ## Phase 2 notes (observed 2026-12-13)
 

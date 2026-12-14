@@ -1,11 +1,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AGY_NO_SHELL_NOTE, AgyStreamParser, agyArgs } from "../../src/harness/agy.ts";
 import { ClaudeStreamParser, apiKeyOverrideNotes, claudeArgs } from "../../src/harness/claude-code.ts";
 import { CODEX_GIT_NOTE, CodexStreamParser, codexArgs } from "../../src/harness/codex.ts";
 import {
+  OpenCodeAdapter,
   OpenCodeStreamParser,
+  openCodeModelProviders,
   openCodeArgs,
   openCodeConfig,
   openCodePermission,
@@ -15,6 +18,7 @@ import { isRateLimit } from "../../src/harness/process.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import type { HarnessEvent, StreamParser } from "../../src/harness/types.ts";
 import { extractFromText } from "../../src/result/extract.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const fixture = (p: string) =>
   readFileSync(fileURLToPath(new URL(`../fixtures/transcripts/${p}`, import.meta.url)), "utf8")
@@ -479,6 +483,43 @@ describe("OpenCode arguments and config", () => {
     ]);
     expect(openCodeProviders("\x1b[32m●\x1b[0m  Anthropic  api\nsome header\n")).toEqual(["Anthropic"]);
     expect(openCodeProviders("")).toEqual([]);
+  });
+
+  it("reads the providers of the models `opencode models` lists", () => {
+    expect(
+      openCodeModelProviders(
+        "ollama/qwen3-coder:30b\nollama/llama3.3\nlmstudio/qwen/qwen3-8b\n\nsome log line\n",
+      ),
+    ).toEqual(["ollama", "lmstudio"]);
+    expect(openCodeModelProviders("")).toEqual([]);
+  });
+
+  // A stand-in `opencode`: `auth list` prints the given credentials, `models` the given models.
+  const fakeOpenCode = (auth: string, models: string): string => {
+    const dir = tempDir();
+    const bin = join(dir, "opencode");
+    writeFileSync(
+      bin,
+      `#!/bin/sh\ncase "$1" in\n  --version) echo 2.5.1 ;;\n  auth) printf '${auth}' ;;\n  models) printf '${models}' ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+
+  it("is ready with a signed-in provider, or with only a configured one such as a local model", async () => {
+    const signedIn = await new OpenCodeAdapter(
+      fakeOpenCode("GitHub Copilot  GitHub Copilot  stored\\n", ""),
+    ).probe();
+    expect(signedIn.authenticated).toBe(true);
+    expect(signedIn.notes).toContain("providers: GitHub Copilot");
+
+    const local = await new OpenCodeAdapter(fakeOpenCode("", "ollama/qwen3-coder:30b\\n")).probe();
+    expect(local.authenticated).toBe(true);
+    expect(local.notes).toContain("configured providers: ollama (no sign-in needed)");
+
+    const none = await new OpenCodeAdapter(fakeOpenCode("", "")).probe();
+    expect(none.authenticated).toBe(false);
+    expect(none.notes.join(" ")).toMatch(/opencode auth login/);
   });
 });
 

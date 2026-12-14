@@ -365,6 +365,41 @@ experiments:
 
 See the result with `mozart leaderboard`, or on the dashboard's Team page. Rows with fewer than five stories are marked too few to compare.
 
+**Use a local model through OpenCode.**
+
+1. **Define the provider in OpenCode's own config,** `~/.config/opencode/opencode.json`. For Ollama:
+
+   ```json
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "provider": {
+       "ollama": {
+         "npm": "@ai-sdk/openai-compatible",
+         "name": "Ollama",
+         "options": { "baseURL": "http://localhost:11434/v1" },
+         "models": { "qwen3-coder:30b": { "name": "Qwen3 Coder 30B" } }
+       }
+     }
+   }
+   ```
+
+   For LM Studio or llama.cpp, change `baseURL` to that server's address.
+
+2. **Check it:**
+   - `opencode models` should list `ollama/qwen3-coder:30b`;
+   - `mozart probe` should show OpenCode as ready, with the provider marked as configured.
+
+3. **Give it to a role:**
+
+   ```yaml
+   roles:
+     tester: { harness: opencode, model: ollama/qwen3-coder:30b }
+   ```
+
+**Notes on local models:**
+- **Address.** OpenCode always runs on your machine, even with Docker isolation, so `localhost` is the right address; you don't need `host.docker.internal`.
+- **Reliability.** Each run must use tools reliably and end with Mozart's JSON result block, and small models often can't. Start a local model on one role and check the leaderboard before giving it more.
+
 **Stacked branches** give more parallelism. In `project.yaml`:
 
 ```yaml

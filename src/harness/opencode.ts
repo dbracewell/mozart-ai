@@ -209,10 +209,22 @@ export class OpenCodeAdapter implements HarnessAdapter {
     const vn = versionNote(caps.version, OPENCODE_TESTED);
     if (vn) caps.notes.push(vn);
     const auth = await execProbe(this.bin, ["auth", "list"]);
-    const providers = openCodeProviders(`${auth.stdout}\n${auth.stderr}`);
-    caps.authenticated = auth.ok && providers.length > 0;
-    if (providers.length) caps.notes.push(`providers: ${providers.join(", ")}`);
-    else caps.notes.push("no provider signed in: run `opencode auth login`");
+    const providers = auth.ok ? openCodeProviders(`${auth.stdout}\n${auth.stderr}`) : [];
+    if (providers.length) {
+      caps.authenticated = true;
+      caps.notes.push(`providers: ${providers.join(", ")}`);
+    } else {
+      // No stored sign-in. A provider defined in OpenCode's config, such as a local model server
+      // (Ollama, LM Studio), needs none: OpenCode lists its models all the same.
+      const models = await execProbe(this.bin, ["models", "--standalone"]);
+      const configured = models.ok ? openCodeModelProviders(models.stdout) : [];
+      caps.authenticated = configured.length > 0;
+      caps.notes.push(
+        configured.length
+          ? `configured providers: ${configured.join(", ")} (no sign-in needed)`
+          : "no provider signed in or configured: run `opencode auth login`, or define one in opencode.json",
+      );
+    }
     // Every provider reports a list-price cost; a subscription (GitHub Copilot) is not billed by it.
     caps.costBasis =
       providers.length && providers.every((p) => SUBSCRIPTIONS.test(p)) ? "notional" : "billed";
@@ -241,6 +253,16 @@ export class OpenCodeAdapter implements HarnessAdapter {
       { ...req, env: { ...req.env, OPENCODE_CONFIG_CONTENT: config } },
     );
   }
+}
+
+/** The providers of the models `opencode models` lists, one `provider/model` per line. */
+export function openCodeModelProviders(text: string): string[] {
+  const ids = text
+    .replace(/\x1b\[[0-9;]*m/g, "") // eslint-disable-line no-control-regex
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^[\w.-]+\/\S+$/.test(l));
+  return [...new Set(ids.map((l) => l.slice(0, l.indexOf("/"))))];
 }
 
 /**
