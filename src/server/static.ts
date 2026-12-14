@@ -101,8 +101,9 @@ export function staticFile(urlPath: string): StaticFile | undefined {
 }
 
 /** The page shell: web/index.html with the import map and the per-server token filled in. */
-export function indexHtml(token: string, readOnly: boolean): string {
+export function indexHtml(token: string, readOnly: boolean, entry = "/web/main.ts"): string {
   return readFileSync(join(WEB_DIR, "index.html"), "utf8")
+    .replace('src="/web/main.ts"', `src="${entry}"`)
     .replace("<!--IMPORTMAP-->", `<script type="importmap">${JSON.stringify(IMPORT_MAP)}</script>`)
     .replace("<!--CONFIG-->", `<script>window.MOZART = ${JSON.stringify({ token, readOnly })};</script>`);
 }

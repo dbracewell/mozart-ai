@@ -14,7 +14,9 @@ import type { HarnessEvent } from "../harness/types.ts";
 import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
+import { addProject, portfolioSummary, removeProject } from "../portfolio.ts";
 import { leaderboard, renderLeaderboard } from "../report/leaderboard.ts";
+import { PortfolioServer } from "../server/portfolio.ts";
 import { computeMetrics } from "../report/metrics.ts";
 import { facts, writeReport } from "../report/report.ts";
 import { renderBoard, renderStatus, statusView } from "../report/views.ts";
@@ -56,6 +58,7 @@ program
       res.created ? `Initialized Mozart for ${res.config.project}.` : "Mozart is already set up here.",
     );
     for (const n of res.notes) console.log(`- ${n}`);
+    if (addProject(repo)) console.log("- Added to your portfolio (`mozart portfolio`).");
     if (res.config.git.provider !== "local") {
       const check = await checkRemote(repo, res.config);
       for (const l of check.lines) console.log(`- ${l}`);
@@ -619,6 +622,11 @@ program
     });
     const url = await serve.start();
     console.log(`Mozart dashboard: ${url}${o.readOnly ? " (read-only)" : ""}`);
+    try {
+      addProject(ctx.ledger.repo);
+    } catch {
+      // the portfolio is a convenience: an unwritable config dir does not stop the dashboard
+    }
     if (o.open) openInBrowser(url);
     let stopping = false;
     process.on("SIGINT", () => {
@@ -627,6 +635,46 @@ program
       console.log("\nStopping (Ctrl-C again to force)...");
       void serve.close().then(() => process.exit(0));
     });
+  });
+
+const portfolio = program
+  .command("portfolio")
+  .description("the projects you run with Mozart: list them, add or remove one, or serve a page over all")
+  .action(() => {
+    const rows = portfolioSummary();
+    if (!rows.length)
+      return console.log("No projects yet: `mozart portfolio add <dir>` (init and serve add theirs).");
+    for (const p of rows) {
+      if (p.error) {
+        console.log(`${p.name.padEnd(24)} ${p.error}  (${p.dir})`);
+        continue;
+      }
+      const sprint = p.sprint ? `${p.sprint.id} ${p.sprint.status}` : "no sprint";
+      const where = p.served ? p.served.url : (p.heldBy ?? "not served");
+      console.log(
+        `${p.name.padEnd(24)} ${sprint.padEnd(18)} ${`${p.storiesDone}/${p.storiesTotal} stories`.padEnd(14)} ${`needs you: ${p.needsYou}`.padEnd(14)} ${p.projectCost.padEnd(18)} ${where}`,
+      );
+    }
+  });
+portfolio
+  .command("add <dir>")
+  .description("add a project directory")
+  .action((dir: string) => console.log(addProject(dir) ? `Added ${resolve(dir)}.` : "Already listed."));
+portfolio
+  .command("remove <dir>")
+  .description("remove a project directory (its files stay)")
+  .action((dir: string) => console.log(removeProject(dir) ? `Removed ${resolve(dir)}.` : "Not listed."));
+portfolio
+  .command("serve")
+  .description("a read-only page over every project, linking to each one's dashboard (Ctrl-C stops)")
+  .option("--port <n>", "port on 127.0.0.1 (0 picks a free one)", "4599")
+  .option("--open", "open the page in the browser")
+  .action(async (o: { port: string; open?: boolean }) => {
+    const server = new PortfolioServer({ port: Number(o.port) });
+    const url = await server.start();
+    console.log(`Mozart portfolio: ${url}`);
+    if (o.open) openInBrowser(url);
+    process.on("SIGINT", () => void server.close().then(() => process.exit(0)));
   });
 
 function openInBrowser(url: string): void {

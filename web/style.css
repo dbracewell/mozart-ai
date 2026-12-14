@@ -1246,3 +1246,11 @@ svg.chart {
   background: var(--surface-1);
   color: var(--text-primary);
 }
+
+/* The portfolio page (web/portfolio.ts): the header, then one column. */
+.portfolio {
+  min-height: 100vh;
+}
+.portfolio header.top {
+  height: 48px;
+}

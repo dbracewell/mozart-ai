@@ -14,6 +14,7 @@ import { describeEvent } from "../../web/lib/events.ts";
 import { ago, duration, roleLabel, statusTone, tokens, usd } from "../../web/lib/format.ts";
 import { gapY, layoutGraph, NODE_H, NODE_W } from "../../web/lib/layout.ts";
 import { armLabel, byRole, costLabel, harnessLabel } from "../../web/lib/leaderboard.ts";
+import { reach, sortProjects } from "../../web/lib/portfolio.ts";
 import type { StoryCard, StoryStatus } from "../../web/lib/types.ts";
 
 const card = (id: string, status: StoryStatus, extra: Partial<StoryCard> = {}): StoryCard => ({
@@ -289,5 +290,43 @@ describe("leaderboard labels", () => {
       ["engineer", ["claude-code", "codex"]],
       ["tester", ["agy"]],
     ]);
+  });
+});
+
+describe("portfolio", () => {
+  const p = (name: string, extra: Record<string, unknown> = {}) => ({
+    dir: `/w/${name}`,
+    name,
+    storiesDone: 0,
+    storiesTotal: 0,
+    pointsDone: 0,
+    pointsTotal: 0,
+    needsYou: 0,
+    sprintCostUsd: 0,
+    projectCost: "-",
+    ...extra,
+  });
+
+  it("puts projects that need you first, then the most recently active, broken ones last", () => {
+    const rows = [
+      p("broken", { error: "gone" }),
+      p("quiet", { lastEventAt: "2026-12-13T09:00:00Z" }),
+      p("waiting", { needsYou: 2, lastEventAt: "2026-12-13T08:00:00Z" }),
+      p("busy", { lastEventAt: "2026-12-13T10:00:00Z" }),
+    ];
+    expect(sortProjects(rows).map((r) => r.name)).toEqual(["waiting", "busy", "quiet", "broken"]);
+  });
+
+  it("says how to reach each project", () => {
+    expect(reach(p("a", { served: { port: 4600, url: "http://127.0.0.1:4600/" } }))).toMatchObject({
+      tone: "good",
+      href: "http://127.0.0.1:4600/",
+    });
+    expect(reach(p("b", { heldBy: "mozart run (pid 7)" }))).toMatchObject({
+      text: "mozart run (pid 7) is running",
+      command: "mozart serve --read-only --cwd /w/b",
+    });
+    expect(reach(p("c")).command).toBe("mozart serve --cwd /w/c");
+    expect(reach(p("d", { error: "gone" }))).toMatchObject({ tone: "critical", text: "gone" });
   });
 });

@@ -383,3 +383,22 @@ export interface Leaderboard {
   other: OtherRow[];
   experiments: { id: string; role: string; arms: ExperimentArmStat[] }[];
 }
+
+// src/portfolio.ts
+export interface ProjectSummary {
+  dir: string;
+  name: string;
+  error?: string;
+  sprint?: { id: string; status: string };
+  storiesDone: number;
+  storiesTotal: number;
+  pointsDone: number;
+  pointsTotal: number;
+  needsYou: number;
+  needsYouText?: string;
+  sprintCostUsd: number;
+  projectCost: string;
+  lastEventAt?: string;
+  served?: { port: number; url: string };
+  heldBy?: string;
+}

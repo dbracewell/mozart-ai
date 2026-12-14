@@ -2,6 +2,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { command, config, connect, useStore } from "./store.ts";
+import { ThemeToggle } from "./theme.ts";
 import { html } from "./ui.ts";
 import { Activity } from "./views/activity.ts";
 import { Board } from "./views/board.ts";
@@ -27,28 +28,6 @@ function useRoute(): string[] {
     return () => window.removeEventListener("hashchange", on);
   }, []);
   return route;
-}
-
-type Theme = "light" | "dark" | "auto";
-
-function applyTheme(t: Theme): void {
-  if (t === "auto") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = t;
-}
-
-function ThemeToggle() {
-  const fromUrl = new URLSearchParams(location.search).get("theme") as Theme | null;
-  const [t, setT] = useState<Theme>(
-    fromUrl ?? (localStorage.getItem("mozart-theme") as Theme | null) ?? "auto",
-  );
-  useEffect(() => {
-    applyTheme(t);
-    localStorage.setItem("mozart-theme", t);
-  }, [t]);
-  const next: Record<Theme, Theme> = { auto: "light", light: "dark", dark: "auto" };
-  return html`<button class="btn ghost small" title="Theme" onClick=${() => setT(next[t])}>
-    ${{ auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" }[t]}
-  </button>`;
 }
 
 const ENGINE_LABEL: Record<string, string> = {
