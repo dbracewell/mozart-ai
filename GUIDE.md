@@ -434,14 +434,13 @@ With Docker isolation, each engineer run on Claude Code or Codex happens in a co
    claude setup-token
    ```
 
-   Save it to e.g. `~/.config/mozart/claude-token` with mode 600. Codex uses your existing sign-in.
+   Save it as `~/.config/mozart/claude-token` with mode 600 (`chmod 600 ~/.config/mozart/claude-token`). Mozart looks there by default; to keep it elsewhere, set `execution.claude_token_file`, or set `$CLAUDE_CODE_OAUTH_TOKEN`. Codex uses your existing sign-in.
 
 3. **Turn it on** in `project.yaml`:
 
    ```yaml
    execution:
      isolation: docker
-     claude_token_file: ~/.config/mozart/claude-token
    ```
 
 4. **Check** with `mozart probe`: the `docker` line should say ready.

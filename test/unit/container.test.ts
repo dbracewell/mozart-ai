@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   CONTAINER_HOME,
   claudeToken,
+  defaultClaudeTokenFile,
   containerize,
   MOZART_DIR,
   prepareHome,
@@ -134,7 +135,12 @@ describe("container sign-in", () => {
     writeFileSync(f, "sk-from-file\n");
     expect(claudeToken({ claude_token_env: "MY_TOKEN" }, { MY_TOKEN: " sk-env " })).toBe("sk-env");
     expect(claudeToken({ claude_token_env: "MY_TOKEN", claude_token_file: f }, {})).toBe("sk-from-file");
-    expect(claudeToken({ claude_token_env: "MY_TOKEN" }, {})).toBeUndefined();
+    // With no file named, Mozart's config folder (MOZART_CONFIG_DIR here, never the real one).
+    const cfgDir = tempDir();
+    expect(claudeToken({ claude_token_env: "MY_TOKEN" }, { MOZART_CONFIG_DIR: cfgDir })).toBeUndefined();
+    writeFileSync(join(cfgDir, "claude-token"), "sk-default\n");
+    expect(claudeToken({ claude_token_env: "MY_TOKEN" }, { MOZART_CONFIG_DIR: cfgDir })).toBe("sk-default");
+    expect(defaultClaudeTokenFile({ MOZART_CONFIG_DIR: cfgDir })).toBe(join(cfgDir, "claude-token"));
   });
 
   it("gives a Codex run a home with a copy of its auth.json, and removes it", () => {

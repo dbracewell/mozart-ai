@@ -5,6 +5,7 @@ import { runRetro } from "../workflow/retro.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { DOC_KINDS, type DocKind } from "../memory/search.ts";
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { runPmChat } from "../chat/pm-chat.ts";
@@ -28,7 +29,7 @@ import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
-import { claudeToken, dockerStatus } from "../harness/container.ts";
+import { claudeToken, defaultClaudeTokenFile, dockerStatus } from "../harness/container.ts";
 import { fileURLToPath } from "node:url";
 import { checkRemote } from "../git/providers/index.ts";
 import { builtinProfile } from "../harness/profiles.ts";
@@ -138,7 +139,7 @@ async function dockerProbe(repo: string): Promise<{ ok: boolean; isolation: stri
     notes.push(
       claudeToken(ex)
         ? "Claude token found"
-        : `no Claude token ($${ex.claude_token_env}${ex.claude_token_file ? ` or ${ex.claude_token_file}` : ""}): run \`claude setup-token\``,
+        : `no Claude token ($${ex.claude_token_env} or ${ex.claude_token_file ?? defaultClaudeTokenFile().replace(homedir(), "~")}): run \`claude setup-token\` and save it there`,
     );
   return { ok: st.ok && (!tokenNeeded || !!claudeToken(ex)), isolation: ex.isolation, notes };
 }

@@ -132,7 +132,7 @@ export const ProjectConfigSchema = z.object({
       harnesses: z.array(z.string()).default(["claude-code", "codex"]),
       /** docker run --network. */
       network: z.string().default("bridge"),
-      /** Where the Claude Code token (`claude setup-token`) comes from: an env var, or a file. */
+      /** Where the Claude Code token (`claude setup-token`) comes from: an env var, or a file (default: `claude-token` in Mozart's config folder, ~/.config/mozart). */
       claude_token_env: z.string().default("CLAUDE_CODE_OAUTH_TOKEN"),
       claude_token_file: z.string().optional(),
     })

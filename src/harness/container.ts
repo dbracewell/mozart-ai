@@ -148,17 +148,25 @@ export function removeHome(home: string): void {
   rmSync(home, { recursive: true, force: true });
 }
 
-/** The Claude Code token for containers: from an env var or a file (`claude setup-token`). */
+/** Where Mozart looks for the Claude token when the project names no file: its config folder. */
+export function defaultClaudeTokenFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.MOZART_CONFIG_DIR ?? join(homedir(), ".config", "mozart"), "claude-token");
+}
+
+/**
+ * The Claude Code token for containers (`claude setup-token`): from an env var, else from the
+ * project's `claude_token_file`, else from `claude-token` in Mozart's config folder.
+ */
 export function claudeToken(
   cfg: { claude_token_env: string; claude_token_file?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const v = env[cfg.claude_token_env]?.trim();
   if (v) return v;
-  if (cfg.claude_token_file) {
-    const f = cfg.claude_token_file.replace(/^~(?=\/)/, homedir());
-    if (existsSync(f)) return readFileSync(f, "utf8").trim() || undefined;
-  }
+  const f = cfg.claude_token_file
+    ? cfg.claude_token_file.replace(/^~(?=\/)/, homedir())
+    : defaultClaudeTokenFile(env);
+  if (existsSync(f)) return readFileSync(f, "utf8").trim() || undefined;
   return undefined;
 }
 
