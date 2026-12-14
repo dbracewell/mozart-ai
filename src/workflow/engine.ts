@@ -56,6 +56,17 @@ const now = (): string => new Date().toISOString();
 const STACKABLE: Story["status"][] = ["in_review", "verified", "merging"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Did a resumed run fail because its session is gone (Claude Code: "No conversation found")? */
+export function sessionGone(res: RoleRunResult): boolean {
+  const r = res.result;
+  return (
+    r.outcome === "failed" &&
+    /no conversation found|(?:session|thread|conversation)[^\n]{0,40}not found|no (?:session|thread) (?:found|with)/i.test(
+      r.reason ?? "",
+    )
+  );
+}
+
 export class Engine {
   private readonly rt: Runtime;
   private readonly team: Team;
@@ -761,26 +772,38 @@ export class Engine {
     }
 
     const pending = s.notes.filter((n) => !n.delivered);
-    const resume =
+    let resume =
       s.session && s.session.harness === agent.harness && s.session.cwd === wt.path && pending.length > 0
         ? s.session.id
         : undefined;
-    const prompt = resume ? this.broker.followUp(s, pending) : this.broker.implement(s, this.all());
-    const res = await runRole(this.rt, {
-      kind: "implement",
-      agent,
-      cwd: wt.path,
-      prompt,
-      context: this.broker.context(prompt),
-      story: s.id,
-      resumeSessionId: resume,
-      allowedCommands: allowedCommands(this.project),
-      budgetUsd: this.runBudget(s, "implement"),
-      onStart: (r) => {
-        s.active = { run: r.id, kind: "implement", agent: agent.name };
-        this.save(s);
-      },
-    });
+    const attempt = () => {
+      const prompt = resume ? this.broker.followUp(s, pending) : this.broker.implement(s, this.all());
+      return runRole(this.rt, {
+        kind: "implement",
+        agent,
+        cwd: wt.path,
+        prompt,
+        context: this.broker.context(prompt),
+        story: s.id,
+        resumeSessionId: resume,
+        allowedCommands: allowedCommands(this.project),
+        budgetUsd: this.runBudget(s, "implement"),
+        onStart: (r) => {
+          s.active = { run: r.id, kind: "implement", agent: agent.name };
+          this.save(s);
+        },
+      });
+    };
+    let res = await attempt();
+    if (resume && sessionGone(res)) {
+      // The session to resume no longer exists: a container run's home is deleted after it, and a
+      // harness may prune old sessions. Start afresh; the full prompt carries every note.
+      this.account(s, res);
+      this.ledger.appendEvent("story.session_lost", { story: s.id, data: { run: res.record.id } });
+      s.session = undefined;
+      resume = undefined;
+      res = await attempt();
+    }
     s.active = undefined;
     this.account(s, res);
     if (this.cancelledByUser(res) || this.rateLimited(res, agent)) {

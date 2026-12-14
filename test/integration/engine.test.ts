@@ -393,6 +393,50 @@ describe("engine", () => {
     expect(p.ledger.runs().map((r) => r.kind)).toEqual(["implement", "triage", "implement"]);
   });
 
+  it("starts afresh when the session to resume is gone (a container run's deleted home)", async () => {
+    const p = await sprintProject(
+      {
+        turns: [
+          {
+            when: "Role: Scrum Master",
+            steps: [],
+            final: RESULT_DONE({ summary: "answered", answer: "Use JSON files under data/." }),
+          },
+          {
+            when: "# Story S-001:",
+            once: true,
+            steps: [],
+            final: `Which storage?\n\n${block({ status: "needs_input", summary: "question", questions: ["Which storage should I use?"] })}`,
+          },
+          {
+            when: "needs more work",
+            steps: [],
+            error: "No conversation found with session ID: fake-session-1",
+            exitCode: 1,
+          },
+          eng("S-001"),
+        ],
+      },
+      [{ id: "S-001" }],
+      OPTS,
+    );
+    expect((await run(p)).res.status).toBe("done");
+    const s = p.ledger.readStory("S-001");
+    expect(s.attempts.filter((a) => a.outcome === "failed")).toEqual([]);
+    expect(p.ledger.runs().map((r) => [r.kind, r.outcome])).toEqual([
+      ["implement", "completed"],
+      ["triage", "completed"],
+      ["implement", "failed"],
+      ["implement", "completed"],
+    ]);
+    expect(p.ledger.events().filter((e) => e.type === "story.session_lost")).toHaveLength(1);
+    // The fresh run's prompt carries the answer.
+    const last = p.ledger.runs().at(-1)!;
+    expect(readFileSync(join(p.ledger.runDir(last.id), "prompt.md"), "utf8")).toMatch(
+      /Use JSON files under data\//,
+    );
+  });
+
   it("waits for the human when the Scrum Master cannot answer, then resumes", async () => {
     const p = await sprintProject(
       {
