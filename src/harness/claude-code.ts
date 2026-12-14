@@ -125,7 +125,22 @@ export class ClaudeStreamParser implements StreamParser {
       evs.push({ type: "usage", inputTokens: 0, outputTokens: 0, costUsd: this.total.costUsd });
       if (rec.is_error) {
         const errs: unknown[] = Array.isArray(rec.errors) ? rec.errors : [];
-        this.error = errs.length ? errs.join("; ") : String(rec.subtype ?? "error");
+        // An API failure (a usage limit, say) comes with subtype "success": its reason is in
+        // api_error/api_error_status and the result text, which is what the human needs to see.
+        const api = [
+          typeof rec.api_error === "string" ? rec.api_error : "",
+          typeof rec.api_error_status === "number" ? `HTTP ${rec.api_error_status}` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        const text = typeof rec.result === "string" ? rec.result.trim() : "";
+        this.error = errs.length
+          ? errs.join("; ")
+          : api
+            ? `${api}${text ? `: ${text}` : ""}`
+            : rec.subtype && rec.subtype !== "success"
+              ? String(rec.subtype)
+              : text || "error";
       }
     }
     return evs;

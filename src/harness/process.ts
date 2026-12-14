@@ -63,7 +63,7 @@ export class EventQueue<T> implements AsyncIterable<T> {
 
 /** Rate and usage limits: retry later rather than counting a failed attempt. */
 const RATE_LIMIT =
-  /rate[ _-]?limit|usage limit|too many requests|\b429\b|overloaded|quota (?:exceeded|exhausted)|resource[_ ]exhausted/i;
+  /rate[ _-]?limit|usage[ _-]limit|too many requests|\b429\b|overloaded|quota (?:exceeded|exhausted)|resource[_ ]exhausted/i;
 
 export function isRateLimit(text: string): boolean {
   return RATE_LIMIT.test(text);

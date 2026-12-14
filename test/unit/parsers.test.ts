@@ -11,6 +11,7 @@ import {
   openCodePermission,
   openCodeProviders,
 } from "../../src/harness/opencode.ts";
+import { isRateLimit } from "../../src/harness/process.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import type { HarnessEvent, StreamParser } from "../../src/harness/types.ts";
 import { extractFromText } from "../../src/result/extract.ts";
@@ -52,6 +53,14 @@ describe("ClaudeStreamParser", () => {
     replay(p, fixture("claude-code/budget-error.jsonl"));
     expect(p.reportedError()).toBe("Reached maximum budget ($0.001)");
     expect(p.usage().costUsd).toBeGreaterThan(0.001);
+  });
+
+  it("reports a usage limit from the API error, not the result's subtype", () => {
+    const p = new ClaudeStreamParser("/work/repo");
+    replay(p, fixture("claude-code/usage-limit.jsonl"));
+    const err = p.reportedError()!;
+    expect(err).toBe("usage_limit_reached, HTTP 429: You've hit your 5-hour limit · resets 9:20pm (UTC)");
+    expect(isRateLimit(err)).toBe(true);
   });
 
   it("ignores garbage lines", () => {
