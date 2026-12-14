@@ -29,6 +29,17 @@ import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
+import {
+  ConfigError,
+  findSetting,
+  parseSettingValue,
+  renderSetting,
+  renderSettings,
+  runConfigWizard,
+  settingRows,
+  writeSettings,
+} from "../config/settings.ts";
+import { createInterface } from "node:readline";
 import { claudeToken, defaultClaudeTokenFile, dockerStatus } from "../harness/container.ts";
 import { fileURLToPath } from "node:url";
 import { checkRemote } from "../git/providers/index.ts";
@@ -572,6 +583,91 @@ program
     for (const l of ledger.learnings())
       console.log(`${l.id.padEnd(6)} ${l.status.padEnd(9)} ${l.text}${l.reason ? `  (${l.reason})` : ""}`);
   });
+
+program
+  .command("config")
+  .description(
+    "list the project's settings (.mozart/project.yaml), show one (`config <key>`), change one (`config <key> <value>`) or walk through them (`--wizard`)",
+  )
+  .argument("[key]", "a setting, as section.name (e.g. git.provider)")
+  .argument("[value]", "its new value; lists comma-separated, maps as name=number,...")
+  .option("--unset", "reset the setting to its default")
+  .option("-w, --wizard", "walk through the settings section by section")
+  .option("--section <names>", "with --wizard: only these sections, comma-separated (e.g. git,commands)")
+  .option("--json", "print the settings as JSON")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(
+    async (
+      key: string | undefined,
+      value: string | undefined,
+      o: { unset?: boolean; wizard?: boolean; section?: string; json?: boolean; cwd: string },
+    ) => {
+      const repo = resolve(o.cwd);
+      const cfg = loadProjectConfig(repo);
+      const restartNote = (): void => {
+        const held = new Ledger(repo).lockOwner();
+        if (held)
+          console.log(
+            `mozart ${held.command} (pid ${held.pid}) is running: restart it to use the new settings.`,
+          );
+      };
+      try {
+        if (o.wizard) {
+          // Lines through the iterator, not rl.question: question() loses lines piped in ahead of it.
+          const rl = createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
+          const lines = rl[Symbol.asyncIterator]();
+          const ask = async (q: string): Promise<string> => {
+            process.stdout.write(q);
+            const next = await lines.next();
+            if (next.done) throw new ConfigError("\nInput ended: nothing saved.");
+            return next.value;
+          };
+          const sections = o.section
+            ?.split(",")
+            .map((x) => x.trim())
+            .filter(Boolean);
+          const r = await runConfigWizard(repo, cfg, { ask, print: (l) => console.log(l) }, sections).finally(
+            () => rl.close(),
+          );
+          if (r.saved) restartNote();
+          return;
+        }
+        if (!key) {
+          console.log(
+            o.json
+              ? JSON.stringify(
+                  settingRows(cfg).map((r) => ({
+                    key: r.setting.key,
+                    value: r.value,
+                    default: r.setting.default,
+                    kind: r.setting.kind,
+                    choices: r.setting.choices,
+                    description: r.setting.description,
+                  })),
+                  null,
+                  2,
+                )
+              : renderSettings(cfg),
+          );
+          return;
+        }
+        if (o.unset || value !== undefined) {
+          const s = findSetting(key);
+          const next = writeSettings(repo, [
+            { key, value: o.unset ? undefined : parseSettingValue(s, value ?? "") },
+          ]);
+          console.log(renderSetting(next, key));
+          restartNote();
+          return;
+        }
+        console.log(renderSetting(cfg, key));
+      } catch (e) {
+        if (!(e instanceof ConfigError)) throw e;
+        console.error(e.message);
+        process.exitCode = 1;
+      }
+    },
+  );
 
 program
   .command("allow")

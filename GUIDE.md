@@ -70,6 +70,22 @@ mozart init
 
 If no test command is detected, set `commands.test` in `.mozart/project.yaml`. It is what decides whether a story's work is good enough to merge.
 
+**Settings** live in `.mozart/project.yaml`. You can edit the file, or use `mozart config`:
+
+```sh
+mozart config                          # every setting, its value and the values it takes (* = changed)
+mozart config git.provider             # one setting explained, with its default
+mozart config commands.test "npm test" # change it
+mozart config workflow.sprint_points 30
+mozart config commands.allow "npx tsc, make"   # lists are comma-separated
+mozart config budget.per_kind pm=5,design=4    # maps are name=number
+mozart config git.provider --unset     # back to the default
+mozart config --wizard                 # walk through the settings, section by section
+mozart config --wizard --section git,commands
+```
+
+Keys are `section.name`; a short name like `provider` gets a suggestion. Every change is checked against the whole config before it is written, and the file's comments are kept. The wizard skips settings that cannot matter (the forge settings with `git.provider: local`, the Docker ones without `execution.isolation: docker`); in it, Enter keeps a value, `-` resets it and `?` explains it, and nothing is saved until you confirm. A running `mozart serve` or `mozart run` reads the settings when it starts: restart it after a change.
+
 **Look at the team:**
 
 ```sh
@@ -273,7 +289,7 @@ With a forge, each story merges through a pull request: CI must pass and, if you
 2. **Sign in to the forge's CLI:** `gh auth login`, `glab auth login`, or `tea` for Gitea.
 3. **Initialise with the provider:**
    - new project: `mozart init --provider github`;
-   - existing project: set `git.provider: github` in `.mozart/project.yaml`.
+   - existing project: `mozart config git.provider github`.
 4. **Check the setup:** `mozart remote check` verifies the CLI and the remote, and pushes the integration branch if it is missing.
 
 **How a story merges:**
