@@ -46,6 +46,10 @@ export interface StoryCard {
   areas: string[];
   /** The implementing role, when it is not the engineer. */
   role?: string;
+  /** Its A/B experiment arm. */
+  arm?: string;
+  /** Stacked mode: the unmerged dependency its branch started from. */
+  stackedOn?: string;
   assignee?: string;
   active?: { run: string; kind: string; agent: string };
   awaiting_human: boolean;
@@ -203,6 +207,7 @@ export interface DashboardState {
   stories: StoryCard[];
   team: AgentCard[];
   metrics: Metrics;
+  leaderboard: Leaderboard;
   followUpsOpen: number;
   learningsPending: number;
   promptNotesPending: number;
@@ -319,4 +324,62 @@ export interface PromptNote {
   created: string;
   decided?: string;
   note?: string;
+}
+
+// src/report/leaderboard.ts
+export type CostBasis = "billed" | "notional" | "unknown" | "mixed" | "none";
+
+export interface LeaderboardRowBase {
+  key: string;
+  role: string;
+  harness: string;
+  model: string;
+  runs: number;
+  n: number;
+  tooFew: boolean;
+  meanDurationMs?: number;
+  outputTokens: number;
+  costUsd: number;
+  costBasis: CostBasis;
+}
+
+export interface ImplementRow extends LeaderboardRowBase {
+  stories: number;
+  done: number;
+  pointsDone: number;
+  firstPassRate?: number;
+  escalations: number;
+  costPerPoint?: number;
+}
+
+export interface ReviewRow extends LeaderboardRowBase {
+  pass: number;
+  fail: number;
+  errors: number;
+  findingsPerReview?: number;
+}
+
+export interface OtherRow extends LeaderboardRowBase {
+  kinds: string[];
+  successRate?: number;
+}
+
+export interface ExperimentArmStat {
+  arm: string;
+  stories: number;
+  points: number;
+  done: number;
+  firstPassRate?: number;
+  meanDurationMs?: number;
+  costUsd: number;
+  costBasis: CostBasis;
+  outputTokens: number;
+  tooFew: boolean;
+}
+
+export interface Leaderboard {
+  implement: ImplementRow[];
+  review: ReviewRow[];
+  other: OtherRow[];
+  experiments: { id: string; role: string; arms: ExperimentArmStat[] }[];
 }

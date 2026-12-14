@@ -7,6 +7,7 @@ import type { Team } from "../config/team.ts";
 import { git, gitTry } from "../git/git.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
 import type { RunRecord, Story } from "../ledger/schemas.ts";
+import { computeLeaderboard, type Leaderboard } from "../report/leaderboard.ts";
 import { computeMetrics, type Metrics } from "../report/metrics.ts";
 import { nextStep } from "../report/views.ts";
 import { sprintCriticalPath } from "../workflow/backlog.ts";
@@ -41,6 +42,10 @@ export interface StoryCard {
   areas: string[];
   /** The implementing role, when it is not the engineer. */
   role?: string;
+  /** Its A/B experiment arm. */
+  arm?: string;
+  /** Stacked mode: the unmerged dependency its branch started from. */
+  stackedOn?: string;
   assignee?: string;
   active?: Story["active"];
   awaiting_human: boolean;
@@ -89,6 +94,7 @@ export interface DashboardState {
   stories: StoryCard[];
   team: AgentCard[];
   metrics: Metrics;
+  leaderboard: Leaderboard;
   followUpsOpen: number;
   learningsPending: number;
   promptNotesPending: number;
@@ -179,6 +185,8 @@ export function buildState(
       needs: s.needs,
       areas: s.areas,
       role: s.roles[0] && s.roles[0] !== "engineer" ? s.roles[0] : undefined,
+      arm: s.experiment?.arm,
+      stackedOn: s.stacked_on?.story,
       assignee: s.assignee,
       active:
         s.active ??
@@ -218,6 +226,7 @@ export function buildState(
       };
     }),
     metrics,
+    leaderboard: computeLeaderboard(runs, stories, team.experiments),
     followUpsOpen: ledger.followUps().filter((u) => u.status === "open").length,
     learningsPending: ledger.learnings().filter((l) => l.status === "pending").length,
     promptNotesPending: ledger.promptNotes().filter((n) => n.status === "pending").length,

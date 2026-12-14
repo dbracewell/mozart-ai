@@ -14,6 +14,7 @@ import type { HarnessEvent } from "../harness/types.ts";
 import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import { checkBacklog, renderPlan } from "../workflow/backlog.ts";
+import { leaderboard, renderLeaderboard } from "../report/leaderboard.ts";
 import { computeMetrics } from "../report/metrics.ts";
 import { facts, writeReport } from "../report/report.ts";
 import { renderBoard, renderStatus, statusView } from "../report/views.ts";
@@ -422,6 +423,18 @@ program
     const res = await writeReport(ctx.rt, ctx.team, { agent: o.agent });
     if (res.warning) console.log(`warning: ${res.warning}`);
     console.log(`Wrote ${res.path}`);
+  });
+
+program
+  .command("leaderboard")
+  .description("each role on each harness and model: first pass, time, tokens, cost; and A/B experiments")
+  .option("--cwd <dir>", "project directory", ".")
+  .option("--role <role>", "one role only")
+  .option("--json", "print JSON")
+  .action(async (o: { cwd: string; role?: string; json?: boolean }) => {
+    const ctx = await loadContext(resolve(o.cwd), { probe: false });
+    const lb = leaderboard(ctx.ledger, ctx.team.experiments);
+    console.log(o.json ? JSON.stringify(lb, null, 2) : renderLeaderboard(lb, o.role));
   });
 
 program

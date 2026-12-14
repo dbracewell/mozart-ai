@@ -8,6 +8,7 @@ import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import { needsYou } from "../workflow/needs-you.ts";
 import { failureText, runRole, succeeded, type Runtime } from "../workflow/runner.ts";
 import { computeMetrics, fmtCost, type Metrics } from "./metrics.ts";
+import { leaderboard, renderLeaderboard } from "./leaderboard.ts";
 import { renderMetricsTable } from "./views.ts";
 
 export interface ReportResult {
@@ -147,6 +148,8 @@ export async function writeReport(
     narrative,
     followUpSection(rt),
     "## Numbers\n\nComputed by Mozart from the ledger.\n\n" + renderMetricsTable(m),
+    "## Leaderboard\n\nEach role on each harness and model, over the whole project.\n\n" +
+      renderLeaderboard(leaderboard(rt.ledger, team.experiments)),
   ]
     .filter(Boolean)
     .join("\n\n");

@@ -122,6 +122,10 @@ export const StorySchema = z.object({
   summary: z.string().optional(),
   files_changed: z.array(z.string()).default([]),
   merged_sha: z.string().optional(),
+  /** The A/B experiment arm this story was assigned to (team.yaml `experiments`). */
+  experiment: z.object({ id: z.string(), arm: z.string() }).optional(),
+  /** Stacked mode: the unmerged dependency this story's branch started from, and that branch's tip then. */
+  stacked_on: z.object({ story: z.string(), sha: z.string() }).optional(),
   pr: StoryPrSchema.optional(),
   /** Its mirrored issue on the forge (git.mirror_issues), and the status last written to it. */
   issue: z.object({ number: z.number().int().positive(), url: z.string(), status: z.string() }).optional(),

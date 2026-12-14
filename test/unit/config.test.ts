@@ -211,3 +211,37 @@ roles:
     expect(on.agents.find((a) => a.role === "devops")!.profile.writePaths).toContain(".github/**");
   });
 });
+
+describe("A/B experiments", () => {
+  const team = `
+roles:
+  engineer:
+    count: 3
+    agents:
+      - { name: engineer-1, harness: claude-code, model: sonnet }
+      - { name: engineer-2, harness: claude-code, model: sonnet }
+      - { name: engineer-3, harness: codex }
+`;
+  it("splits a role between arms that name a harness or harness/model", () => {
+    const t = loadTeam(
+      withTeam(
+        `${team}experiments:\n  - { id: codex-ab, role: engineer, arms: [claude-code/sonnet, codex], until: 10 }\n`,
+      ),
+    );
+    expect(t.experiments).toEqual([
+      { id: "codex-ab", role: "engineer", arms: ["claude-code/sonnet", "codex"], until: 10 },
+    ]);
+    expect(loadTeam(withTeam(team)).experiments).toEqual([]);
+  });
+
+  it("refuses arms no agent of the role runs on, unknown roles and two experiments on one role", () => {
+    const repo = withTeam(`${team}experiments:
+  - { id: a, role: engineer, arms: [claude-code/opus, codex] }
+  - { id: b, role: engineer, arms: [codex, claude-code] }
+  - { id: c, role: devops, arms: [codex, agy] }
+`);
+    expect(() => loadTeam(repo)).toThrow(/experiments.a: no engineer agent runs on "claude-code\/opus"/);
+    expect(() => loadTeam(repo)).toThrow(/experiments.c: role "devops" has no agents/);
+    expect(() => loadTeam(repo)).toThrow(/one experiment per role/);
+  });
+});

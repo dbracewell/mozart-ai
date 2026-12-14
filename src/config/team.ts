@@ -58,6 +58,18 @@ export const TeamConfigSchema = z.object({
     )
     .optional(),
   roles: z.record(z.string().regex(/^[a-z][a-z_]*$/), RoleConfig),
+  /** A/B experiments: a role's stories split between arms ("harness" or "harness/model"), balanced by points. */
+  experiments: z
+    .array(
+      z.object({
+        id: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+        role: z.string(),
+        arms: z.array(z.string().min(1)).min(2),
+        /** Stories to assign before the experiment closes (then any agent of the role may take a story). */
+        until: z.number().int().positive().optional(),
+      }),
+    )
+    .default([]),
 });
 export type TeamConfig = z.infer<typeof TeamConfigSchema>;
 
@@ -100,7 +112,22 @@ export interface Team {
   agents: Agent[];
   /** Per-role concurrency limit (defaults to the role's agent count). */
   roleLimits: Record<string, number>;
+  experiments: Experiment[];
   config: TeamConfig;
+}
+
+/** Does `arm` ("harness" or "harness/model") describe a run on `harness` with `model`? */
+export function armMatches(arm: string, harness: string, model: string | undefined): boolean {
+  const i = arm.indexOf("/");
+  if (i < 0) return arm === harness;
+  return arm.slice(0, i) === harness && arm.slice(i + 1) === (model ?? "");
+}
+
+export interface Experiment {
+  id: string;
+  role: string;
+  arms: string[];
+  until?: number;
 }
 
 export class TeamError extends Error {}
@@ -233,12 +260,27 @@ export function resolveTeam(cfg: TeamConfig, repo?: string): Team {
   if (dup.length) errors.push(`duplicate agent names: ${[...new Set(dup)].join(", ")}`);
   for (const required of [ROLE.pm, ROLE.tm, ROLE.sm, ROLE.engineer])
     if (!agents.some((a) => a.role === required)) errors.push(`role ${required} needs at least one agent`);
+  const ids = cfg.experiments.map((x) => x.id);
+  for (const x of cfg.experiments) {
+    const where = `experiments.${x.id}`;
+    if (ids.indexOf(x.id) !== ids.lastIndexOf(x.id)) errors.push(`${where}: duplicate id`);
+    const mine = agents.filter((a) => a.role === x.role);
+    if (!mine.length) errors.push(`${where}: role "${x.role}" has no agents`);
+    else if (new Set(x.arms).size !== x.arms.length) errors.push(`${where}: an arm is listed twice`);
+    else
+      for (const arm of x.arms)
+        if (!mine.some((a) => armMatches(arm, a.harness, a.model)))
+          errors.push(`${where}: no ${x.role} agent runs on "${arm}" (harness, or harness/model)`);
+  }
+  if (new Set(cfg.experiments.map((x) => x.role)).size !== cfg.experiments.length)
+    errors.push("experiments: one experiment per role");
   if (errors.length) throw new TeamError(errors.join("\n"));
   return {
     name: cfg.name,
     maxParallelRuns: cfg.concurrency.max_parallel_runs,
     agents,
     roleLimits,
+    experiments: cfg.experiments.map((x) => ({ id: x.id, role: x.role, arms: x.arms, until: x.until })),
     config: cfg,
   };
 }

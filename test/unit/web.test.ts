@@ -13,6 +13,7 @@ import {
 import { describeEvent } from "../../web/lib/events.ts";
 import { ago, duration, roleLabel, statusTone, tokens, usd } from "../../web/lib/format.ts";
 import { gapY, layoutGraph, NODE_H, NODE_W } from "../../web/lib/layout.ts";
+import { armLabel, byRole, costLabel, harnessLabel } from "../../web/lib/leaderboard.ts";
 import type { StoryCard, StoryStatus } from "../../web/lib/types.ts";
 
 const card = (id: string, status: StoryStatus, extra: Partial<StoryCard> = {}): StoryCard => ({
@@ -250,5 +251,43 @@ describe("PR labels", () => {
     expect(prLabel({ ...pr, rollup: "success", waiting: "review" }).text).toBe("PR #4 · your review");
     expect(prLabel({ ...pr, state: "merged" })).toEqual({ text: "PR #4 merged", tone: "good" });
     expect(prLabel({ ...pr, rollup: "none" }).text).toBe("PR #4 · no checks yet");
+  });
+});
+
+describe("leaderboard labels", () => {
+  it("labels harnesses, arms and costs with their basis", () => {
+    expect(harnessLabel({ harness: "claude-code", model: "sonnet" })).toBe("claude-code · sonnet");
+    expect(harnessLabel({ harness: "fake:/x/scenario.json", model: "" })).toBe("fake");
+    expect(armLabel("claude-code/sonnet")).toBe("claude-code · sonnet");
+    expect(armLabel("codex")).toBe("codex");
+    expect(costLabel(0.4, "notional")).toBe("$0.40 (list)");
+    expect(costLabel(0.4, "billed")).toBe("$0.40");
+    expect(costLabel(0.4, "mixed")).toBe("$0.40 (partial)");
+    expect(costLabel(0, "unknown")).toBe("not reported");
+    expect(costLabel(0, "none")).toBe("–");
+  });
+
+  it("groups rows by role, larger samples first", () => {
+    const row = (role: string, harness: string, n: number) => ({
+      key: `${role}|${harness}|`,
+      role,
+      harness,
+      model: "",
+      runs: n,
+      n,
+      tooFew: n < 5,
+      outputTokens: 0,
+      costUsd: 0,
+      costBasis: "none" as const,
+    });
+    const g = byRole([
+      row("engineer", "codex", 2),
+      row("tester", "agy", 4),
+      row("engineer", "claude-code", 7),
+    ]);
+    expect(g.map((x) => [x.role, x.rows.map((r) => r.harness)])).toEqual([
+      ["engineer", ["claude-code", "codex"]],
+      ["tester", ["agy"]],
+    ]);
   });
 });
