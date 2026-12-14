@@ -24,7 +24,7 @@ Local "reviews" are stored as `Review` records in the ledger (verdict, findings,
 - `main`: human-controlled.
 - `mozart/integration`: Mozart's merge target (configurable to `main`).
 - `mozart/<story-id>-<slug>`: one per story.
-- Optional stacked mode (`workflow.stacked_branches`, Phase 5): a dependent story branches from its dependency's branch once that one is in review. When the dependency has merged (its PR squashed, rebased or merged), the story's own commits are replayed onto integration with `git rebase --onto`, and its PR then goes through the usual flow. See doc 04, "Dependency policy".
+- Optional stacked mode (`workflow.dependency_policy: after_done`, Phase 5): a dependent story branches from its dependency's branch once that one is in review. When the dependency has merged (its PR squashed, rebased or merged), the story's own commits are replayed onto integration with `git rebase --onto`, and its PR then goes through the usual flow. See doc 04, "Dependency policy".
 
 ### Conflict handling
 

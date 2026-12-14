@@ -361,7 +361,7 @@ export class Engine {
    * a branch has one base.
    */
   private stackOn(s: Story): Story | undefined {
-    if (!this.project.workflow.stacked_branches) return undefined;
+    if (this.project.workflow.dependency_policy !== "after_done") return undefined;
     const open = s.depends_on
       .map((d) => this.stories.get(d) ?? this.safeRead(d))
       .filter((dep) => dep?.status !== "done" && dep?.status !== "merged");

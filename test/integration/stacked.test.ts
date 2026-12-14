@@ -1,4 +1,4 @@
-// Stacked branches (workflow.stacked_branches, docs/04 "Dependency policy"): a story starts on its
+// Stacked branches (workflow.dependency_policy: after_done, docs/04 "Dependency policy"): a story starts on its
 // dependency's branch once that one is implemented, and merges after it with only its own commits.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { sprintProject, type FakeProject, type StorySpec } from "../helpers/proj
 import { RESULT_DONE } from "../helpers/tmp.ts";
 
 const OPTS = { files: { "README.md": "toy\n", "check.sh": "test ! -e FAIL\n" }, testCommand: "sh check.sh" };
-const STACKED = { ...OPTS, project: { workflow: { stacked_branches: true } } };
+const STACKED = { ...OPTS, project: { workflow: { dependency_policy: "after_done" } } };
 
 const eng = (id: string): FakeTurn => ({
   when: `# Story ${id}:`,

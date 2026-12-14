@@ -70,7 +70,7 @@ writeFileSync(
   const doc = parseDocument(readFileSync(p, "utf8"));
   doc.setIn(["workflow", "retro"], false);
   doc.setIn(["workflow", "max_retries"], 1);
-  doc.setIn(["workflow", "stacked_branches"], true);
+  doc.setIn(["workflow", "dependency_policy"], "after_done");
   doc.setIn(["notifications", "desktop"], false);
   if (withForge) {
     const forge = `${dir}.forge`;
