@@ -1,0 +1,464 @@
+# Using Mozart: a step-by-step guide
+
+Mozart runs a team of AI agents through a software project:
+- a Program Manager, a Tech Manager and a Scrum Master plan the work;
+- Engineers implement stories in parallel git worktrees;
+- a Tester and a Security Engineer review each change before it merges.
+
+You approve the plan at a few gates and answer when an agent needs you. Everything else runs on its own.
+
+This guide takes you from installing Mozart to running several sprints. The [README](README.md) indexes the design documents if you want the reasoning behind any step.
+
+## 1. Install
+
+**You need:**
+
+- **Node 26 or later.** Mozart runs its TypeScript directly, with no build step.
+- **git.**
+- **At least one harness CLI, signed in.** Mozart drives these; it never calls a model API itself.
+
+  | Harness | Used by default for | Sign in |
+  |---|---|---|
+  | Claude Code (`claude`) | planners and engineers | `claude`, then log in with your claude.ai account |
+  | agy | Tester and Security Engineer | the agy CLI's own sign-in |
+  | Codex CLI (`codex`) | optional | `codex login` (ChatGPT account) |
+  | OpenCode (`opencode`) | optional | `opencode auth login` |
+
+**Set up Mozart:**
+
+```sh
+git clone <mozart repository> ~/mozart
+cd ~/mozart && npm install
+alias mozart="node ~/mozart/src/cli/mozart.ts"   # add this to your shell profile
+```
+
+**Check the harnesses:**
+
+```sh
+mozart probe
+```
+
+Each harness shows `ready` or says what is missing. If you don't have agy, put the reviewers on another harness (step 3).
+
+## 2. Try it without spending anything (optional)
+
+The demo builds a project whose whole team is the fake harness. It replays scripted turns, so it costs nothing and needs no sign-in.
+
+```sh
+node ~/mozart/bin/mozart-demo.ts /tmp/mozart-demo
+mozart serve --cwd /tmp/mozart-demo --open
+```
+
+The demo has a sprint in progress, an A/B experiment and stacked branches. Add `--forge` to the first command to merge through a fake GitHub.
+
+## 3. Start a project
+
+Mozart works in a git repository: a new, empty one or an existing codebase.
+
+```sh
+mkdir todo-app && cd todo-app && git init
+mozart init
+```
+
+**`init` does the following:**
+
+- creates `.mozart/` (the ledger: every plan, story, run and event, as plain files);
+- creates the `mozart/integration` branch, where stories merge;
+- adds Mozart's entries to `.gitignore` and commits it;
+- detects your test command;
+- adds the project to your portfolio (step 13).
+
+If no test command is detected, set `commands.test` in `.mozart/project.yaml`. It is what decides whether a story's work is good enough to merge.
+
+**Look at the team:**
+
+```sh
+mozart team
+```
+
+**The default team:**
+
+| Role | Agents | Harness / model |
+|---|---|---|
+| Program Manager | 1 | Claude Code, opus |
+| Tech Manager | 1 | Claude Code, opus |
+| Scrum Master | 1 | Claude Code, sonnet |
+| Engineer | 3 | Claude Code, sonnet |
+| Tester | 1 | agy |
+| Security Engineer | 1 | agy |
+
+**To change the team,** create `.mozart/team.yaml`. Any role you list there overrides the default. For example, to put the reviewers on Claude Code:
+
+```yaml
+roles:
+  tester: { harness: claude-code, model: sonnet }
+  security_engineer: { harness: claude-code, model: sonnet }
+```
+
+Step 12 covers mixed teams, optional roles and custom roles.
+
+## 4. Define the product with the Program Manager
+
+**The interview:**
+
+```sh
+mozart chat pm
+```
+
+The PM asks about the product: who it is for, what it must do, and what is out of scope.
+- Answer in your own words.
+- Type `/done` when you want it to write up what it has.
+- Type `/quit` to stop and come back later.
+
+**If you already have a written brief,** skip the interview:
+
+```sh
+mozart chat pm --brief brief.md
+```
+
+**What it writes:** `.mozart/product/vision.md` and `.mozart/product/features.md`, where each feature (F-1, F-2, …) has acceptance criteria. Read them, edit them if you like, then approve the features. This is gate G1:
+
+```sh
+mozart approve features
+```
+
+## 5. Plan the sprint
+
+```sh
+mozart plan
+```
+
+The plan is made in two steps:
+
+1. **The Tech Manager** writes the design in `.mozart/design/architecture.md`. It also writes `commands.yaml`, the commands for setup, test, build, lint and running the product, which Mozart adopts into `project.yaml`.
+2. **The Scrum Master** breaks the features into stories in `.mozart/backlog/`. Each story has acceptance criteria, an estimate in points, dependencies and the areas of code it touches. Mozart validates the backlog and has the SM repair it if needed. It then computes the dependency waves and takes up to `sprint_points` (40 by default) into sprint 1.
+
+**Review the plan:**
+
+```sh
+mozart plan --show
+```
+
+**If the plan isn't right:**
+
+- Re-run one step with `mozart plan --redo design` or `mozart plan --redo backlog`.
+- Or edit the files yourself and check them with `mozart plan --check`.
+
+**If the design has a high-risk epic,** you approve the design first (gate G2):
+
+```sh
+mozart approve design
+```
+
+**Start the sprint** (gate G3):
+
+```sh
+mozart approve sprint
+```
+
+## 6. Run the sprint
+
+You have two ways to run it. Pick one.
+
+### a. In the terminal
+
+```sh
+mozart run
+```
+
+**What happens:**
+
+- Stories start as soon as their dependencies have merged. Each gets its own worktree (`.worktrees/S-001`) and branch.
+- An engineer implements the story and the tests run. The Tester and Security Engineer review it.
+- The merge queue rebases the story onto the integration branch, runs the tests again and merges.
+- Failed tests and review findings go back to the engineer, up to `max_retries` and `max_review_cycles`.
+
+`run` stops when the sprint is done or something needs you. Ctrl-C stops it cleanly; run it again to resume.
+
+**From another terminal:**
+
+```sh
+mozart status    # where the sprint stands and what needs you
+mozart board     # the sprint as a kanban board
+```
+
+### b. From the dashboard
+
+```sh
+mozart serve --open
+```
+
+This opens `http://127.0.0.1:4600/` and runs the sprint whenever there is work. Steps 4 to 6 can all be done here:
+
+- **PM chat:** the product conversation.
+- **Needs you:** approvals and answers.
+- **Board, Plan, Activity, Team, Costs:** watch the sprint.
+- **Docs:** the product and design.
+- **Memory:** what the team has learned.
+
+While `serve` runs, CLI commands such as `approve` and `answer` are sent to it, so you can use either. To only watch a `mozart run` in another terminal, use `mozart serve --read-only`.
+
+## 7. When a story needs you
+
+`mozart status` and the dashboard's **Needs you** list each case and the command to deal with it:
+
+| The story is | Because | You run |
+|---|---|---|
+| blocked, with questions | the engineer needs a decision | `mozart answer S-004 "Store dates as ISO strings"` |
+| blocked, asking for commands | it wants to run something not allowed yet | `mozart allow S-004` (allows what it asked for) or `mozart allow S-004 chmod` |
+| escalated | it failed its retries or review cycles | `mozart retry S-004 --note "The parser must accept empty files"` |
+| not worth doing | | `mozart cancel S-004` (its dependents won't start) |
+
+The Scrum Master answers questions it can settle from the design before you see them. Budget stops appear in the same list.
+
+After `answer`, `allow` or `retry`, run `mozart run` again. `serve` resumes by itself.
+
+## 8. See the results
+
+```sh
+mozart status
+mozart report             # the PM's report, written to .mozart/reports/
+mozart report --no-agent  # numbers only
+```
+
+**The merged code** is on `mozart/integration`. Mozart never merges to `main`: you merge integration into main when you're happy with it, or merge the promote PR when you use a forge (step 10).
+
+**At the end of each sprint, the Scrum Master runs a retro** (`.mozart/reports/sprint-NN-retro.md`). The retro proposes:
+
+- **learnings** for future prompts: `mozart learnings`, then `--accept` or `--reject`;
+- **prompt notes** that change a role's instructions: `mozart prompt-notes`, then `--approve`, `--reject` or `--retire`.
+
+Nothing the retro proposes reaches an agent until you accept it.
+
+## 9. The next sprint
+
+Unfinished stories carry over, and review findings become follow-ups (`mozart follow-ups`).
+
+1. **Steer the product** (optional). This re-opens gate G1:
+
+   ```sh
+   mozart chat pm --continue
+   ```
+
+   Ask how things stand, or describe changes; the PM edits `features.md`.
+
+2. **Approve the features** again if you changed them:
+
+   ```sh
+   mozart approve features
+   ```
+
+3. **Plan the next sprint:**
+
+   ```sh
+   mozart plan --next
+   ```
+
+   It takes new features, open follow-ups and unfinished stories.
+
+4. **Approve and run:**
+
+   ```sh
+   mozart approve sprint
+   mozart run
+   ```
+
+## 10. Merge through GitHub, GitLab or Gitea
+
+With a forge, each story merges through a pull request: CI must pass and, if you want, a human reviews it. Each sprint ends with a promote PR from integration to main.
+
+**Steps:**
+
+1. **Create the repository** on the forge and add it as the `origin` remote.
+2. **Sign in to the forge's CLI:** `gh auth login`, `glab auth login`, or `tea` for Gitea.
+3. **Initialise with the provider:**
+   - new project: `mozart init --provider github`;
+   - existing project: set `git.provider: github` in `.mozart/project.yaml`.
+4. **Check the setup:** `mozart remote check` verifies the CLI and the remote, and pushes the integration branch if it is missing.
+
+**How a story merges:**
+
+1. Mozart rebases the story and tests it locally.
+2. It pushes the branch and opens the PR.
+3. It waits for CI.
+4. It merges the PR and fast-forwards the local integration branch.
+
+A CI failure goes back to the engineer like a failed test.
+
+**Useful settings under `git:`:**
+
+| Setting | What it does |
+|---|---|
+| `merge_method` | `squash`, `merge` or `rebase` |
+| `require_ci: true` | never merge without passing checks |
+| `require_human_pr_review: true` | wait for your approval on each PR |
+| `mirror_issues: true` | keep an issue per story, updated with its status |
+
+**The promote PR:** at the end of a sprint, Mozart opens it. Merge it yourself on the forge, then click **I've merged it** under Needs you on the dashboard.
+
+## 11. Budgets and notifications
+
+**Budgets** live in `.mozart/project.yaml` under `budget:`:
+
+| Setting | Default | What it limits |
+|---|---|---|
+| `per_run_usd` | $2 | one agent run |
+| `per_story_usd` | $6 | one story |
+| `per_sprint_usd` | $40 | one sprint |
+| `per_run_output_tokens` | 60,000 | one run, for harnesses that report no cost (agy, Codex on a ChatGPT sign-in) |
+
+When a budget is reached, Mozart pauses and asks you. On a subscription sign-in, costs are list-price equivalents and are labelled that way.
+
+**Notifications** are sent by `serve`, under `notifications:`:
+- `desktop: true` (the default) shows a desktop notification;
+- `webhook: <url>` posts to a Slack- or Discord-compatible webhook;
+- either fires when a gate is pending, a story needs you, a budget stops the sprint, the sprint ends or a report is written.
+
+## 12. Shape the team
+
+All of this goes in `.mozart/team.yaml` (doc [03](docs/03-team-and-roles.md)).
+
+**Mix harnesses** within a role. Reviewers on a different harness than the engineers catch different mistakes.
+
+```yaml
+roles:
+  engineer:
+    agents:
+      - { name: engineer-1 }
+      - { name: engineer-2 }
+      - { name: engineer-3, harness: codex }
+```
+
+**Turn on an optional role** by giving it a count:
+
+| Role | What it does |
+|---|---|
+| `code_reviewer` | reviews code quality and tests |
+| `architect` | reviews changes against the design |
+| `tech_writer` | writes documentation stories |
+| `devops` | implements CI and build stories |
+
+```yaml
+roles:
+  tech_writer: { count: 1 }
+```
+
+**Define your own roles and permission profiles:**
+
+```yaml
+permission_profiles:
+  frontend: { extends: engineer, write_paths: ["web/**", "test/web/**"] }
+roles:
+  design_review:
+    count: 1
+    permissions: auditor
+    prompt: architect
+    description: checks changes against the design
+```
+
+**Compare harnesses or models with an A/B experiment.** Each story goes to one arm, balancing points between the arms:
+
+```yaml
+experiments:
+  - { id: claude-vs-codex, role: engineer, arms: [claude-code/sonnet, codex] }
+```
+
+See the result with `mozart leaderboard`, or on the dashboard's Team page. Rows with fewer than five stories are marked too few to compare.
+
+**Stacked branches** give more parallelism. In `project.yaml`:
+
+```yaml
+workflow:
+  dependency_policy: after_done
+```
+
+A story can then start on its dependency's branch once that dependency is in review, instead of waiting for it to merge. It merges after its dependency, with its own commits replayed onto integration.
+
+## 13. Watch all your projects
+
+```sh
+mozart portfolio                  # a table: sprint, stories, what needs you, cost, dashboard
+mozart portfolio serve --open     # the same as a read-only page, linking to each dashboard
+```
+
+`init` and `serve` add projects to the portfolio automatically. Use `mozart portfolio add <dir>` and `mozart portfolio remove <dir>` to manage it by hand.
+
+## 14. Run agents in containers (optional)
+
+With Docker isolation, each engineer run on Claude Code or Codex happens in a container that sees only its story's worktree.
+
+1. **Build the agent image:**
+
+   ```sh
+   mozart image build
+   ```
+
+2. **Create a Claude Code token** and keep it in a file only you can read:
+
+   ```sh
+   claude setup-token
+   ```
+
+   Save it to e.g. `~/.config/mozart/claude-token` with mode 600. Codex uses your existing sign-in.
+
+3. **Turn it on** in `project.yaml`:
+
+   ```yaml
+   execution:
+     isolation: docker
+     claude_token_file: ~/.config/mozart/claude-token
+   ```
+
+4. **Check** with `mozart probe`: the `docker` line should say ready.
+
+With Colima, keep projects under your home folder, because Colima shares only `$HOME` with containers.
+
+## 15. The project's memory
+
+Agents' prompts carry what the project has learned so far:
+- accepted learnings;
+- past review findings in the same areas;
+- similar stories;
+- a map of the repository.
+
+Claude Code, Codex and OpenCode runs can also query that memory while they work.
+
+**Search it yourself:**
+
+```sh
+mozart search "date parsing"
+mozart search token --kind finding
+```
+
+**See exactly what a role is told:**
+
+```sh
+mozart prompt show engineer
+```
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `.mozart/project.yaml`, `.mozart/team.yaml` | your settings |
+| `.mozart/product/` | vision, features, decisions |
+| `.mozart/design/` | architecture, commands |
+| `.mozart/backlog/` | epics, stories, sprints, follow-ups |
+| `.mozart/runs/R-*/` | each agent run: prompt, activity, result |
+| `.mozart/events.jsonl` | the event log, append-only |
+| `.mozart/reports/` | PM reports and retros |
+| `.worktrees/` | one worktree per story in progress (not committed) |
+
+The ledger is committed with the project, so the history of how it was built travels with the code.
+
+## When something goes wrong
+
+- **A harness is not ready:** run `mozart probe` and sign in again.
+- **Another `mozart` holds the project:** only one `run` or `serve` drives a project at a time. Stop the other one, or watch it with `serve --read-only`.
+- **A run hit a usage or rate limit:** Mozart backs off and tries again later. Your claude.ai plan's limit shows up as a rate limit.
+- **A story keeps failing:** read its runs on the dashboard (story → runs → activity) and retry it with a `--note` that says what to change.
+- **To see what one agent does with a prompt,** run a single turn by hand:
+
+  ```sh
+  mozart agent --harness claude-code --prompt "…"
+  ```

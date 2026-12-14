@@ -26,6 +26,8 @@ Status: **Phase 5 (breadth) closed** (December 2026). `mozart init → chat pm �
 | — | [Phase 5 exit report](docs/spikes/phase-5-exit.md) | Sprint 5 with a mixed team (Codex, OpenCode, agy, a Tech Writer) in containers: four Mozart failures |
 | — | [Phase 5 round 2 exit report](docs/spikes/phase-5-round-2-exit.md) | Sprint 6 with a Claude Code vs Codex experiment and stacked branches through GitHub PRs: three Mozart bugs, fixed in the run |
 
+**Using Mozart:** [GUIDE.md](GUIDE.md) walks through it step by step, from installing to running several sprints.
+
 Development: `npm install`, then `npm test` (see [CLAUDE.md](CLAUDE.md) for all commands).
 
 Try the dashboard without spending tokens: `node bin/mozart-demo.ts /tmp/demo` builds a project whose team runs on the fake harness, then `node src/cli/mozart.ts serve --cwd /tmp/demo --open`.
