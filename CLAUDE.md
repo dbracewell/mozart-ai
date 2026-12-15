@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints), 3 (cloud git: stories merge through forge PRs) and 4 (memory: retrieval, the `mozart-memory` MCP server, prompt notes) are built, and so is Phase 5's first round (Codex and OpenCode adapters, custom and optional roles, Docker isolation). Its second round (leaderboard and A/B experiments, stacked branches, the portfolio) is built too, and Phase 5 is closed; Gemini CLI and Aider adapters are deferred (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `README.md` for the index); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md` to `phase-5-exit.md`, `phase-5-round-2-exit.md`).
+Phases 0 (foundations, spikes), 1 (MVP: one human, local git, one sprint) 2 (visibility: `mozart serve`, the dashboard, PM chat, notifications, several sprints), 3 (cloud git: stories merge through forge PRs) and 4 (memory: retrieval, the `mozart-memory` MCP server, prompt notes) are built, and so is Phase 5's first round (Codex and OpenCode adapters, custom and optional roles, Docker isolation). Its second round (leaderboard and A/B experiments, stacked branches, the portfolio) is built too, and Phase 5 is closed; Gemini CLI and Aider adapters are deferred (`docs/09-roadmap-backlog.md`). The design lives in `docs/` (start with `docs/README.md` for the index; the top-level `README.md` is the user guide, also shown on npm); findings are in `docs/spikes/` (`phase-0-report.md`, `phase-1-exit.md` to `phase-5-exit.md`, `phase-5-round-2-exit.md`).
 
 ## Commands
 
@@ -68,5 +68,5 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 ## Decisions and docs
 
 - `docs/10-decisions-assumptions.md` tracks D1–D10; D1–D8 are decided. D2 is **Claude Code + agy**, with Codex and OpenCode added in Phase 5; D8 is optional Docker isolation per story worktree. When a decision changes, update its row there and every doc that depends on it.
-- Docs are numbered `NN-topic.md` and refer to each other by number; the README table indexes them. Prettier skips Markdown.
+- Docs are numbered `NN-topic.md` and refer to each other by number; the table in `docs/README.md` indexes them. Prettier skips Markdown.
 - Harness CLI behaviour changes often. Doc 05's "Phase 0/1/2 notes" and the spike reports record the observed quirks; check those before changing an adapter.
