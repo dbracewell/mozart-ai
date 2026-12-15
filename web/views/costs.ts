@@ -177,7 +177,7 @@ export function Costs() {
   if (!st) return null;
   const m = st.metrics;
   const p = m.projections;
-  const used = st.budget.perSprintUsd ? m.sprintCostUsd / st.budget.perSprintUsd : 0;
+  const used = st.budget.enforced && st.budget.perSprintUsd ? m.sprintCostUsd / st.budget.perSprintUsd : 0;
   return html`<div class="page">
     <h1>Costs and progress</h1>
     <div class="tiles">
@@ -195,7 +195,10 @@ export function Costs() {
         >
           <i class=${used > 0.9 ? "hot" : ""} style=${`width:${Math.min(100, used * 100)}%`}></i>
         </div>
-        <small>of ${usd(st.budget.perSprintUsd, 0)} budget; planning ${usd(m.planningCostUsd)}</small>
+        <small
+          >${st.budget.enforced ? `of ${usd(st.budget.perSprintUsd, 0)} budget` : "budget not enforced"};
+          planning ${usd(m.planningCostUsd)}</small
+        >
       </div>
       <div class="tile">
         <span>Project cost</span><b>${usd(m.cost.totalUsd)}</b

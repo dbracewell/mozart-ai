@@ -211,7 +211,7 @@ export interface DashboardState {
   followUpsOpen: number;
   learningsPending: number;
   promptNotesPending: number;
-  budget: { perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
+  budget: { enforced: boolean; perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
   lastSeq: number;
 }
 

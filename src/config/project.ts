@@ -87,6 +87,11 @@ export const ProjectConfigSchema = z.object({
     .prefault({}),
   budget: z
     .object({
+      /**
+       * false: no budget stops at all (no dollar or output-token caps on runs, stories or the sprint),
+       * e.g. on subscriptions where the reported cost is not money spent. Costs are still recorded.
+       */
+      enforce: z.boolean().default(true),
       per_run_usd: z.number().positive().default(2),
       /**
        * Per-run budgets for some run kinds, overriding per_run_usd: planning runs on a large model read

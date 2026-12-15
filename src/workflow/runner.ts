@@ -65,7 +65,8 @@ export interface RoleRunResult extends AgentRunOutcome {
 }
 
 /** Per-run budget: dollars where the harness reports cost, output tokens where it does not. */
-function budgets(rt: Runtime, spec: RoleRun): { budgetUsd?: number; budgetOutputTokens: number } {
+function budgets(rt: Runtime, spec: RoleRun): { budgetUsd?: number; budgetOutputTokens?: number } {
+  if (!rt.project.budget.enforce) return {};
   return {
     budgetUsd: spec.budgetUsd ?? rt.project.budget.per_kind[spec.kind] ?? rt.project.budget.per_run_usd,
     budgetOutputTokens: rt.project.budget.per_run_output_tokens,

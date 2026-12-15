@@ -496,6 +496,34 @@ describe("engine", () => {
     );
   });
 
+  it("ignores every budget with budget.enforce off (subscriptions)", async () => {
+    const costly = (id: string) =>
+      eng(id, { steps: [{ emit: "usage", input: 10, output: 100, cost: 0.3 }, ...eng(id).steps] });
+    const p = await sprintProject(
+      { turns: [costly("S-001"), costly("S-002")] },
+      [{ id: "S-001" }, { id: "S-002", depends_on: ["S-001"] }],
+      {
+        ...OPTS,
+        project: {
+          budget: {
+            enforce: false,
+            per_run_usd: 0.1,
+            per_story_usd: 0.2,
+            per_sprint_usd: 0.5,
+            per_run_output_tokens: 50,
+          },
+        },
+      },
+    );
+    const { res } = await run(p);
+    expect(res.status).toBe("done");
+    expect(p.ledger.runs().map((r) => [r.story, r.outcome])).toEqual([
+      ["S-001", "completed"],
+      ["S-002", "completed"],
+    ]);
+    expect(p.ledger.events().some((e) => e.type === "budget.exceeded")).toBe(false);
+  });
+
   it("stops cleanly on request and resumes on the next run", async () => {
     const p = await sprintProject(
       {

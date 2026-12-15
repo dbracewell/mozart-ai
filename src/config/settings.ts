@@ -64,6 +64,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "workflow.max_backlog_repairs": "Repair rounds for an invalid backlog before `mozart plan` gives up.",
   "workflow.test_timeout_minutes": "Stop the test command after this long.",
   "workflow.retro": "Run the Scrum Master's retro at sprint end.",
+  "budget.enforce":
+    "false: never stop for a budget (e.g. on subscriptions, where the reported cost is not money spent). Costs are still recorded.",
   "budget.per_run_usd": "The most one agent run may cost.",
   "budget.per_kind": "Per-run budgets for some run kinds (e.g. pm=4,design=4), overriding per_run_usd.",
   "budget.per_story_usd": "The most one story may cost.",
@@ -107,6 +109,11 @@ const RELEVANT: Record<string, (c: ProjectConfig) => boolean> = {
   "execution.network": (c) => c.execution.isolation === "docker",
   "execution.claude_token_env": (c) => c.execution.isolation === "docker",
   "execution.claude_token_file": (c) => c.execution.isolation === "docker",
+  "budget.per_run_usd": (c) => c.budget.enforce,
+  "budget.per_kind": (c) => c.budget.enforce,
+  "budget.per_story_usd": (c) => c.budget.enforce,
+  "budget.per_sprint_usd": (c) => c.budget.enforce,
+  "budget.per_run_output_tokens": (c) => c.budget.enforce,
   "notifications.on": (c) => c.notifications.desktop || !!c.notifications.webhook,
 };
 

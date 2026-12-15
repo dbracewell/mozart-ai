@@ -35,6 +35,7 @@ workflow:
   test_command: npm test
 
 budget:
+  enforce: true          # false: no budget stops at all (e.g. on subscriptions); costs are still recorded
   per_run_usd: 2.00
   per_story_usd: 6.00
   per_sprint_usd: 40.00

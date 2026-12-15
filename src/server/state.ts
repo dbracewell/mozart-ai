@@ -98,7 +98,8 @@ export interface DashboardState {
   followUpsOpen: number;
   learningsPending: number;
   promptNotesPending: number;
-  budget: { perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
+  /** enforced false: budget.enforce is off, the limits are not applied. */
+  budget: { enforced: boolean; perSprintUsd: number; perStoryUsd: number; perRunUsd: number };
   lastSeq: number;
 }
 
@@ -140,7 +141,11 @@ export function buildState(
   needs.push(...storyItems(stories));
   const promote = promoteItem(ledger);
   if (promote) needs.push(promote);
-  if (sprint?.status === "started" && metrics.sprintCostUsd >= project.budget.per_sprint_usd)
+  if (
+    project.budget.enforce &&
+    sprint?.status === "started" &&
+    metrics.sprintCostUsd >= project.budget.per_sprint_usd
+  )
     needs.push({
       kind: "budget",
       spent: metrics.sprintCostUsd,
@@ -236,6 +241,7 @@ export function buildState(
     learningsPending: ledger.learnings().filter((l) => l.status === "pending").length,
     promptNotesPending: ledger.promptNotes().filter((n) => n.status === "pending").length,
     budget: {
+      enforced: project.budget.enforce,
       perSprintUsd: project.budget.per_sprint_usd,
       perStoryUsd: project.budget.per_story_usd,
       perRunUsd: project.budget.per_run_usd,

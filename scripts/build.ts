@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(ROOT, "dist");
 
-const ASSETS = ["prompts", "config", "web", "examples", "README.md", "GUIDE.md", "LICENSE"];
+const ASSETS = ["prompts", "config", "web", "examples", "README.md", "GUIDE.md", "LICENSE"].filter((a) =>
+  existsSync(join(ROOT, a)),
+);
 /** What the published package.json keeps from the repository's. */
 const KEEP = [
   "name",

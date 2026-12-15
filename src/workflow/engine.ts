@@ -618,6 +618,7 @@ export class Engine {
 
   private withinBudget(s: Story): boolean {
     const b = this.project.budget;
+    if (!b.enforce) return true;
     if (this.sprintCost >= b.per_sprint_usd) {
       if (!this.budgetHit) {
         this.budgetHit = true;
@@ -642,8 +643,9 @@ export class Engine {
     return true;
   }
 
-  private runBudget(s: Story, kind: string): number {
+  private runBudget(s: Story, kind: string): number | undefined {
     const b = this.project.budget;
+    if (!b.enforce) return undefined;
     const left = Math.min(
       b.per_story_usd - (this.storyCost.get(s.id) ?? 0),
       b.per_sprint_usd - this.sprintCost,
