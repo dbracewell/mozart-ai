@@ -1,4 +1,4 @@
-// Real Claude Code with the mozart-memory MCP server (Phase 4, E20). Opt-in: MOZART_CONTRACT=1.
+// Real Claude Code and Copilot CLI runs with the mozart-memory MCP server (Phase 4, E20). Opt-in: MOZART_CONTRACT=1.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,10 @@ import { tempRepo } from "../helpers/tmp.ts";
 
 const enabled = process.env.MOZART_CONTRACT === "1";
 
-describe.skipIf(!enabled)("Claude Code with the mozart-memory MCP server", () => {
+describe.skipIf(!enabled).each([
+  ["claude-code", "claude-sonnet-5-5"],
+  ["copilot", "claude-sonnet-5.5"],
+])("%s with the mozart-memory MCP server", (harness, model) => {
   it("searches the memory and proposes a learning", async () => {
     const repo = tempRepo();
     const l = new Ledger(repo);
@@ -36,9 +39,9 @@ describe.skipIf(!enabled)("Claude Code with the mozart-memory MCP server", () =>
         },
       }),
     );
-    const out = await runAgent(getAdapter("claude-code"), {
+    const out = await runAgent(getAdapter(harness), {
       cwd: repo,
-      model: "claude-sonnet-5-5",
+      model,
       permissions: PROFILES.engineer,
       systemPrompt: RESULT_CONTRACT,
       mcpConfig: config,

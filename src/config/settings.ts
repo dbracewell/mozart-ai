@@ -80,7 +80,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "memory.brief_max_tokens": "Size cap of the project brief given to agents.",
   "memory.learnings_auto_accept": "Accept the retro's learnings without your review.",
   "memory.retrieval": "How memory is searched.",
-  "memory.mcp": "Give Claude Code, Codex and OpenCode runs the mozart-memory MCP server.",
+  "memory.mcp": "Give Claude Code, Codex, OpenCode and Copilot runs the mozart-memory MCP server.",
   "execution.isolation":
     "none: agents run on the host. docker: in a container that sees only the story's worktree.",
   "execution.image": "The agent image (built with `mozart image build`).",

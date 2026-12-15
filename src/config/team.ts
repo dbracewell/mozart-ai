@@ -11,7 +11,7 @@ import type { PermissionProfile } from "../harness/types.ts";
 export const DEFAULT_TEAM_PATH = fileURLToPath(new URL("../../config/team.default.yaml", import.meta.url));
 export const PROMPTS_DIR = fileURLToPath(new URL("../../prompts/", import.meta.url));
 
-export const KNOWN_HARNESSES = ["claude-code", "agy", "codex", "opencode"];
+export const KNOWN_HARNESSES = ["claude-code", "agy", "codex", "opencode", "copilot"];
 
 const ProfileKey = z.string().regex(/^[a-z][a-z0-9_-]*$/, "profile names are lowercase words");
 

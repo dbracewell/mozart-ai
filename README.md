@@ -1,6 +1,6 @@
 # Mozart
 
-Conducts a team of AI agents through the software development lifecycle, driving the coding CLIs you already use (Claude Code, Codex, OpenCode, agy).
+Conducts a team of AI agents through the software development lifecycle, driving the coding CLIs you already use (Claude Code, Codex, OpenCode, GitHub Copilot, agy).
 
 Mozart runs a team of AI agents through a software project:
 - a Program Manager, a Tech Manager and a Scrum Master plan the work;
@@ -25,6 +25,7 @@ This step-by-step guide takes you from installing Mozart to running several spri
   | agy | Tester and Security Engineer | the agy CLI's own sign-in |
   | Codex CLI (`codex`) | optional | `codex login` (ChatGPT account) |
   | OpenCode (`opencode`) | optional | `opencode auth login` |
+  | GitHub Copilot CLI (`copilot`) | optional | `copilot login` |
 
 **Install Mozart** from npm:
 
@@ -397,6 +398,15 @@ experiments:
 
 See the result with `mozart leaderboard`, or on the dashboard's Team page. Rows with fewer than five stories are marked too few to compare.
 
+**Use GitHub Copilot.** Put a role on the Copilot CLI, with any model your Copilot plan offers:
+
+```yaml
+roles:
+  engineer: { count: 3, harness: copilot, model: claude-sonnet-5.5 }
+```
+
+Copilot bills in AI credits or premium requests, not dollars, so its runs are limited by output tokens (`budget.per_run_output_tokens`), or not at all with `budget.enforce: false`. Command allow-lists are coarser than on Claude Code: Copilot allows a command by name (`node`), or by name and subcommand for npm, git and similar tools (`npm test`). Copilot runs stay on your machine under Docker isolation. You can also reach Copilot's models through OpenCode (`harness: opencode, model: github-copilot/claude-sonnet-5.5`).
+
 **Use a local model through OpenCode.**
 
 1. **Define the provider in OpenCode's own config,** `~/.config/opencode/opencode.json`. For Ollama:
@@ -487,7 +497,7 @@ Agents' prompts carry what the project has learned so far:
 - similar stories;
 - a map of the repository.
 
-Claude Code, Codex and OpenCode runs can also query that memory while they work.
+Claude Code, Codex, OpenCode and Copilot runs can also query that memory while they work.
 
 **Search it yourself:**
 

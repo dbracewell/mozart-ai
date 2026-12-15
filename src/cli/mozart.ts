@@ -236,7 +236,11 @@ chat
   .description(
     "talk with the Program Manager: a product interview first (writes .mozart/product/), then status and changes",
   )
-  .option("--harness <id>", "claude-code | agy | codex | opencode | fake:<scenario.json>", "claude-code")
+  .option(
+    "--harness <id>",
+    "claude-code | agy | codex | opencode | copilot | fake:<scenario.json>",
+    "claude-code",
+  )
   .option("--model <model>")
   .option("--cwd <dir>", "project directory", ".")
   .option("--brief <file>", "draft from a written brief instead of interviewing")

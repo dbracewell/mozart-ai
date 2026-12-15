@@ -58,9 +58,10 @@ interface RunResult {
 | **Antigravity (`agy`)** | `agy -p "<prompt>"` | `--output-format stream-json` (`init` / `step_update` / `result` events), `--json-schema` | `--conversation <id>` | `--mode accept-edits\|auto\|plan`, `--sandbox` | `--model`, `--print-timeout`; reports tokens but no cost (subscription quota); see Phase 0 notes below |
 | **Gemini CLI** | `gemini -p "<prompt>"` | `--output-format json` / `stream-json` | session resume (version dependent) | `--approval-mode`, `--yolo`, sandbox flag | `-m` model |
 | Aider | `aider --message "<prompt>" --yes` | limited (text) | chat history file | file allow-list | Good for narrow edits; weaker structured output |
+| **GitHub Copilot CLI** (Phase 5) | `copilot -p "<prompt>" --output-format json` | JSON lines: `session.start`, `assistant.message` (text, output tokens), `tool.execution_start/complete`, `session.error`, `result`; `--usage-output-file` for token totals | `--resume=<session id>` | `--allow-tool` / `--deny-tool` rules: `write(<path glob>)`, `shell(<name>)` or `shell(<name> <subcommand>)`; anything else is denied in `-p` mode | `--model`, system prompt in front of the prompt, MCP through `--additional-mcp-config @file`; AI credits or premium requests, no dollar cost; see Phase 5 notes |
 | **OpenCode** (Phase 5) | `opencode run --standalone --format json` (prompt on stdin) | `step_start`, `text`, `tool_use`, `step_finish` (tokens, cost), `error` | `--session <id>` | `permission.edit` allow/deny, `permission.bash` glob rules, in a per-run config (`OPENCODE_CONFIG_CONTENT`) | `--model provider/model` (e.g. `github-copilot/claude-sonnet-5.5`); system prompt as an `instructions` file; MCP as `mcp.<name>`; see Phase 5 notes |
 
-Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both built in Phase 0: `src/harness/claude-code.ts`, `src/harness/agy.ts`). Phase 5 added **Codex CLI** (`src/harness/codex.ts`) and **OpenCode** (`src/harness/opencode.ts`); Gemini CLI and Aider are still open.
+Decision D2 (2026-12-12): v1 ships **Claude Code** and **agy** adapters (both built in Phase 0: `src/harness/claude-code.ts`, `src/harness/agy.ts`). Phase 5 added **Codex CLI** (`src/harness/codex.ts`) and **OpenCode** (`src/harness/opencode.ts`), and later the **GitHub Copilot CLI** (`src/harness/copilot.ts`); Gemini CLI and Aider are still open.
 
 ## Permission profiles → flags
 
@@ -152,6 +153,17 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
   - **Cost is reported per step.** With Copilot it is a list price, not a bill, so the probe reports the cost basis as notional when the only providers are subscriptions.
   - **OpenCode keeps its sign-ins in a database** (`~/.local/share/opencode/opencode.db`) or the keychain, not in a file Mozart could copy into a container. So OpenCode runs stay on the host under Docker isolation.
   - **Local models.** A provider defined in the user's `opencode.json` (Ollama, LM Studio, any OpenAI-compatible server) works unchanged: OpenCode merges Mozart's per-run config on top of the user's, and since OpenCode runs on the host it reaches the server at `localhost`. Such a provider has no stored sign-in, so `probe` counts OpenCode as ready when `opencode auth list` shows a credential or, failing that, when `opencode models` lists any model.
+- **GitHub Copilot CLI 1.0.127** (observed 2026-12-15, Copilot sign-in). Transcripts: `test/fixtures/transcripts/copilot/`.
+  - **No system prompt flag that works on the first turn.** Custom instruction files (`COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, `*.instructions.md` with `applyTo`) and a per-run custom agent (`--agent` with `--add-dir`) were loaded but not followed on the first turn. The system prompt goes in front of the prompt, as for agy; a resumed session already holds it.
+  - **Resume works with `-p`:** `--resume=<id>` continues the session (the contract test recalls a word from the first run). `COPILOT_DISABLE_RESUME_AUTO_CD=1` stops it from switching to the session's recorded folder.
+  - **Write rules take path globs**, checked against the file's real path: on macOS a rule for `/var/...` does not match `/private/var/...`, so Mozart resolves the worktree first. Mozart still checks writes after the run. Deny rules win over every allow.
+  - **Shell rules name a command, not its arguments:** `shell(node --version:*)` matched nothing, `shell(node)` allows every node command, and npm, git and similar tools are matched with their subcommand (`shell(npm test)` allows `npm test` and not `npm install`). So an allow-list entry like `node bin/todo.js` allows any `node` command.
+  - **The file-create tool needs an existing folder,** so roles that write may run `mkdir`.
+  - **A refused call** comes back as a failed `tool.execution_complete` ("Permission denied because no interactive user response was available").
+  - **Usage is in AI credits or premium requests,** not dollars, so the cost basis is unknown and runs are budgeted by output tokens. Each `assistant.message` carries its output tokens; `--usage-output-file` gives the run's input and output totals.
+  - **No sign-in status command.** The probe runs `-p` with an unknown model: signed in, it fails with "Model … is not available" after fetching the model list, at no cost.
+  - **Its built-in GitHub MCP server is turned off** (`--disable-builtin-mcps`): Mozart does forge work itself. `GH_TOKEN` and `GITHUB_TOKEN` are not passed to runs, since either would replace the Copilot sign-in; `COPILOT_GITHUB_TOKEN` is.
+  - **Runs stay on the host** under Docker isolation: the sign-in is in the system keychain.
 
 ## Phase 2 notes (observed 2026-12-13)
 

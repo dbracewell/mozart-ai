@@ -16,7 +16,7 @@ npx vitest run test/unit/waves.test.ts        # one file
 npx vitest run -t "resolves a conflict"       # one test by name
 npm run typecheck              # tsc --noEmit
 npm run lint                   # eslint + prettier --check (npm run format to fix)
-npm run test:contract          # real claude/agy/codex/opencode CLIs; costs money/quota; opt-in via MOZART_CONTRACT=1
+npm run test:contract          # real claude/agy/codex/opencode/copilot CLIs; costs money/quota; opt-in via MOZART_CONTRACT=1
 node src/cli/mozart.ts image build   # the agent image for Docker isolation (execution.isolation: docker)
 npm run spike:harness          # Phase 0 reliability spike (real runs; flags --runs --harness --budget)
 npm run spike:merge            # Phase 0 parallel worktree + merge spike (real runs)
@@ -33,7 +33,7 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 
 ## Architecture in brief (see `docs/02-architecture.md`)
 
-- **Harnesses do the work, Mozart coordinates.** `src/harness/types.ts` is the `HarnessAdapter` contract. Every adapter is a `StreamParser` for its CLI's JSON lines plus argument mapping; `src/harness/process.ts` (`spawnRun`) owns the process (filtered env, process-group kill, hard timeout, stall timeout, budget stop, cancel, transcript tee). Adapters: `claude-code.ts`, `agy.ts`, `codex.ts`, `opencode.ts`, `fake.ts`. Codex and OpenCode take everything per run (Codex through `-c` overrides with `--ignore-user-config`; OpenCode through a config in `OPENCODE_CONFIG_CONTENT`), and neither restricts writes by path, so writes are enforced after the run as for agy.
+- **Harnesses do the work, Mozart coordinates.** `src/harness/types.ts` is the `HarnessAdapter` contract. Every adapter is a `StreamParser` for its CLI's JSON lines plus argument mapping; `src/harness/process.ts` (`spawnRun`) owns the process (filtered env, process-group kill, hard timeout, stall timeout, budget stop, cancel, transcript tee). Adapters: `claude-code.ts`, `agy.ts`, `codex.ts`, `opencode.ts`, `copilot.ts` (GitHub Copilot CLI: system prompt in front of the prompt, `--allow-tool`/`--deny-tool` rules per run, token totals from `--usage-output-file`), `fake.ts`. Codex and OpenCode take everything per run (Codex through `-c` overrides with `--ignore-user-config`; OpenCode through a config in `OPENCODE_CONFIG_CONTENT`), and neither restricts writes by path, so writes are enforced after the run as for agy.
 - **Result contract.** Every run must end with a JSON result block (`src/result/schema.ts`), found in a fenced block or in `.mozart-result.json` (`src/result/extract.ts`). `runAgent` (`src/harness/run.ts`) does one repair turn by resuming the session, and then gives up.
 - **Permission profiles** (`src/harness/profiles.ts`): a profile has a `name` and a `base` kind (`planner`/`engineer`/`reviewer`/`auditor`) that the adapters map to flags; `writer` and `devops` are built-ins that extend `engineer`, and `team.yaml` can define more with `extends` (`resolveProfiles` in `src/config/team.ts`). A role whose profile extends engineer can implement a story (`roles[0]`); `teamRoles` tells the SM who implements and who reviews. agy cannot restrict writes by path, so after every run Mozart diffs the worktree (`writeViolations`).
 - **One git worktree + branch per story** (`.worktrees/<id>`, `mozart/<id>-<slug>`, `src/git/worktree.ts`). The merge queue (`src/git/merge.ts`) rebases onto `mozart/integration`, runs the tests and fast-forwards. On a conflict it prepares a fresh worktree with the conflict left in place for an engineer run. `src/scheduler/waves.ts` computes the dependency waves and the `areas` overlap risks.
@@ -67,6 +67,6 @@ Because of type stripping, source must use erasable TypeScript only (`erasableSy
 
 ## Decisions and docs
 
-- `docs/10-decisions-assumptions.md` tracks D1–D10; D1–D8 are decided. D2 is **Claude Code + agy**, with Codex and OpenCode added in Phase 5; D8 is optional Docker isolation per story worktree. When a decision changes, update its row there and every doc that depends on it.
+- `docs/10-decisions-assumptions.md` tracks D1–D10; D1–D8 are decided. D2 is **Claude Code + agy**, with Codex and OpenCode added in Phase 5 and the GitHub Copilot CLI after it; D8 is optional Docker isolation per story worktree. When a decision changes, update its row there and every doc that depends on it.
 - Docs are numbered `NN-topic.md` and refer to each other by number; the table in `docs/README.md` indexes them. Prettier skips Markdown.
 - Harness CLI behaviour changes often. Doc 05's "Phase 0/1/2 notes" and the spike reports record the observed quirks; check those before changing an adapter.

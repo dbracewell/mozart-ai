@@ -292,7 +292,7 @@ function refused(reason: string): AgentRunOutcome {
 }
 
 /** Harnesses that take a per-run MCP config (agy has only a global one). */
-export const MCP_HARNESSES = ["claude-code", "codex", "opencode"];
+export const MCP_HARNESSES = ["claude-code", "codex", "opencode", "copilot"];
 
 /** Writes the run's MCP config for the memory server, for Claude Code runs when memory.mcp is on. */
 function memoryServerConfig(

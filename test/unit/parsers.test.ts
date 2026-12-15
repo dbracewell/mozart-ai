@@ -14,6 +14,15 @@ import {
   openCodePermission,
   openCodeProviders,
 } from "../../src/harness/opencode.ts";
+import {
+  CopilotAdapter,
+  CopilotStreamParser,
+  copilotArgs,
+  copilotPermissionArgs,
+  copilotShellRule,
+  copilotSignedIn,
+  copilotUsageFile,
+} from "../../src/harness/copilot.ts";
 import { isRateLimit } from "../../src/harness/process.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import type { HarnessEvent, StreamParser } from "../../src/harness/types.ts";
@@ -520,6 +529,149 @@ describe("OpenCode arguments and config", () => {
     const none = await new OpenCodeAdapter(fakeOpenCode("", "")).probe();
     expect(none.authenticated).toBe(false);
     expect(none.notes.join(" ")).toMatch(/opencode auth login/);
+  });
+});
+
+describe("CopilotStreamParser", () => {
+  it("parses a text-only run: session, last message, output tokens", () => {
+    const p = new CopilotStreamParser("/work/repo");
+    const evs = replay(p, fixture("copilot/01-text.jsonl"));
+    expect(evs[0]).toMatchObject({ type: "session" });
+    expect(p.sessionId()).toMatch(/^[0-9a-f-]{36}$/);
+    expect(p.finalText()).toBe("BANANA, remembered.");
+    expect(p.usage().outputTokens).toBeGreaterThan(0);
+    expect(p.reportedError()).toBeUndefined();
+  });
+
+  it("reports file writes relative to the worktree and shell calls", () => {
+    const p = new CopilotStreamParser("/work/repo");
+    const evs = replay(p, fixture("copilot/02-edit.jsonl"));
+    expect(evs).toContainEqual({ type: "file_change", path: "hello.txt" });
+    expect(evs).toContainEqual({ type: "tool_result", tool: "bash", ok: true });
+    expect(evs).toContainEqual({ type: "tool_result", tool: "create", ok: true });
+    expect(p.finalText()).toMatch(/^I created `hello.txt`/);
+  });
+
+  it("keeps the session id of a resumed run", () => {
+    const first = new CopilotStreamParser("/work/repo");
+    replay(first, fixture("copilot/01-text.jsonl"));
+    const resumed = new CopilotStreamParser("/work/repo");
+    replay(resumed, fixture("copilot/03-resume.jsonl"));
+    expect(resumed.sessionId()).toBe(first.sessionId());
+    expect(resumed.finalText()).toMatch(/BANANA/);
+  });
+
+  it("reports refused commands as failed tool calls", () => {
+    const evs = replay(new CopilotStreamParser("/work/repo"), fixture("copilot/04-denied.jsonl"));
+    const results = evs.filter((e) => e.type === "tool_result");
+    expect(results.map((e) => e.type === "tool_result" && e.ok)).toEqual([true, true, false]);
+  });
+
+  it("reports a session error", () => {
+    const p = new CopilotStreamParser("/work/repo");
+    replay(p, fixture("copilot/05-error.jsonl"));
+    expect(p.reportedError()).toBe('Execution failed: Model "no-such-model" is not available.');
+  });
+
+  it("reads the token totals from --usage-output-file", () => {
+    const path = fileURLToPath(new URL("../fixtures/transcripts/copilot/usage.json", import.meta.url));
+    expect(copilotUsageFile(path)).toEqual({ inputTokens: 50464, outputTokens: 347 });
+    expect(copilotUsageFile("/nonexistent")).toBeUndefined();
+  });
+});
+
+describe("Copilot arguments and permissions", () => {
+  const rules = (args: string[], flag: string) => args.flatMap((a, i) => (args[i - 1] === flag ? [a] : []));
+
+  it("turns command prefixes into rules by name, or name and subcommand", () => {
+    expect(copilotShellRule("npm test")).toBe("shell(npm test)");
+    expect(copilotShellRule("node bin/todo.js")).toBe("shell(node)");
+    expect(copilotShellRule("git status")).toBe("shell(git status)");
+    expect(copilotShellRule("npm --version")).toBe("shell(npm)");
+    expect(copilotShellRule("  ")).toBeUndefined();
+  });
+
+  it("maps profiles to write and shell rules", () => {
+    const eng = copilotPermissionArgs(PROFILES.engineer, "/w");
+    expect(rules(eng, "--allow-tool")).toEqual(["write", "shell", "shell(mkdir)"]);
+    expect(rules(eng, "--deny-tool")).toEqual(["write(/w/.mozart/**)"]);
+
+    const planner = copilotPermissionArgs(PROFILES.planner, "/w/");
+    expect(rules(planner, "--allow-tool")).toContain("write(/w/.mozart/product/**)");
+    expect(rules(planner, "--allow-tool")).not.toContain("write");
+    expect(rules(planner, "--allow-tool")).toContain("shell(git status)");
+    expect(rules(planner, "--allow-tool")).not.toContain("shell(git commit)");
+
+    const auditor = copilotPermissionArgs(PROFILES.auditor, "/w");
+    expect(rules(auditor, "--allow-tool")).not.toContain("shell(mkdir)");
+
+    const limited = copilotPermissionArgs(PROFILES.engineer, "/w", ["npm test", "npx tsc"]);
+    expect(rules(limited, "--allow-tool")).toEqual(
+      expect.arrayContaining(["shell(npm test)", "shell(npx)", "shell(git commit)", "shell(mkdir)"]),
+    );
+    expect(rules(limited, "--allow-tool")).not.toContain("shell");
+  });
+
+  it("puts the system prompt before the prompt, except when resuming", () => {
+    const req = { cwd: "/w", prompt: "Do it.", permissions: PROFILES.engineer, timeoutSec: 60 };
+    const a = copilotArgs({ ...req, systemPrompt: "Be brief.", model: "claude-sonnet-5.5" }, "/r/u.json");
+    expect(a.slice(0, 2)).toEqual(["-p", "Be brief.\n\n---\n\nDo it."]);
+    expect(a).toEqual(
+      expect.arrayContaining(["--output-format", "json", "--no-ask-user", "--disable-builtin-mcps"]),
+    );
+    expect(a.slice(-4)).toEqual(["--model", "claude-sonnet-5.5", "--usage-output-file", "/r/u.json"]);
+    const r = copilotArgs({ ...req, systemPrompt: "Be brief.", resumeSessionId: "abc" });
+    expect(r[1]).toBe("Do it.");
+    expect(r).toContain("--resume=abc");
+  });
+
+  it("loads the run's MCP servers and allows their tools", () => {
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, "mcp.json"),
+      JSON.stringify({ mcpServers: { "mozart-memory": { command: "node" } } }),
+    );
+    const a = copilotArgs({
+      cwd: "/w",
+      prompt: "p",
+      permissions: PROFILES.engineer,
+      timeoutSec: 60,
+      mcpConfig: join(dir, "mcp.json"),
+    });
+    expect(a).toEqual(expect.arrayContaining(["--additional-mcp-config", `@${join(dir, "mcp.json")}`]));
+    expect(rules(a, "--allow-tool")).toContain("mozart-memory");
+  });
+
+  it("tells signed in from signed out by the unknown-model probe", () => {
+    expect(copilotSignedIn('{"message":"Execution failed: Model \\"x\\" is not available."}')).toBe(true);
+    expect(copilotSignedIn('Execution failed: Model "x" is not available.')).toBe(true);
+    expect(copilotSignedIn("Error: No authentication information found. Run copilot login.")).toBe(false);
+    expect(copilotSignedIn("something else")).toBeUndefined();
+  });
+
+  it("probes the version and the sign-in", async () => {
+    const fake = (out: string): string => {
+      const bin = join(tempDir(), "copilot");
+      writeFileSync(
+        bin,
+        `#!/bin/sh\ncase "$1" in\n  --version) echo "GitHub Copilot CLI 1.0.127." ;;\n  *) echo '${out}'; exit 1 ;;\nesac\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      return bin;
+    };
+    const ok = await new CopilotAdapter(fake('Model "mozart-probe-no-such-model" is not available.')).probe();
+    expect(ok).toMatchObject({
+      installed: true,
+      version: "1.0.127",
+      authenticated: true,
+      costBasis: "unknown",
+    });
+    const out = await new CopilotAdapter(fake("Please run copilot login to authenticate.")).probe();
+    expect(out.authenticated).toBe(false);
+    expect(out.notes.join(" ")).toMatch(/copilot login/);
+    expect((await new CopilotAdapter("/nonexistent/copilot").probe()).installed).toBe(false);
   });
 });
 
