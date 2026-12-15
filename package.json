@@ -1,6 +1,6 @@
 {
   "name": "mozart-ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Conducts a team of AI agents through the SDLC by driving harness CLIs",
   "license": "Apache-2.0",
