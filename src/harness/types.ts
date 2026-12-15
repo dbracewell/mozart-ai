@@ -108,6 +108,8 @@ export interface RunHandle {
 export interface HarnessAdapter {
   id: string;
   probe(): Promise<Capabilities>;
+  /** The models the CLI offers, when it can list them (for `mozart team models` and the team editor). */
+  models?(): Promise<string[]>;
   start(req: RunRequest): RunHandle;
 }
 

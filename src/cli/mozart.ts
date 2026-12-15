@@ -44,7 +44,15 @@ import { claudeToken, defaultClaudeTokenFile, dockerStatus } from "../harness/co
 import { fileURLToPath } from "node:url";
 import { checkRemote } from "../git/providers/index.ts";
 import { builtinProfile } from "../harness/profiles.ts";
-import { getAdapter, probeAll } from "../harness/registry.ts";
+import { getAdapter, HARNESS_IDS, probeAll } from "../harness/registry.ts";
+import {
+  applyRoleChanges,
+  initTeamFile,
+  roleSetting,
+  runTeamEditor,
+  teamFilePath,
+  type HarnessChoice,
+} from "../config/team-edit.ts";
 import { runAgent } from "../harness/run.ts";
 import { rolePrompt } from "../roles.ts";
 
@@ -92,9 +100,11 @@ program
     if (!check.ok) process.exitCode = 1;
   });
 
-program
+const team = program
   .command("team")
-  .description("show the resolved team (built-in default merged with .mozart/team.yaml)")
+  .description(
+    "show the team (built-in default merged with .mozart/team.yaml); init, set, edit or models change it",
+  )
   .option("--cwd <dir>", "project directory", ".")
   .option("--no-probe", "skip checking the harness CLIs")
   .action(async (o: { cwd: string; probe: boolean }) => {
@@ -116,6 +126,103 @@ program
       );
     }
   });
+team
+  .command("init")
+  .description("write .mozart/team.yaml with the default team's roles (count, harness, model) to edit")
+  .option("--cwd <dir>", "project directory", ".")
+  .action((o: { cwd: string }) => {
+    const repo = resolve(o.cwd);
+    console.log(
+      initTeamFile(repo)
+        ? `Wrote ${teamFilePath(repo)}: change a role with \`mozart team set\` or \`mozart team edit\`.`
+        : `${teamFilePath(repo)} already exists: change it with \`mozart team set\` or \`mozart team edit\`.`,
+    );
+    restartNote(repo);
+  });
+team
+  .command("set")
+  .description("change a role's harness, model or agent count in .mozart/team.yaml")
+  .argument("<role>", "a role key, e.g. engineer, tester, security_engineer, devops")
+  .option("--harness <id>", "claude-code | agy | codex | opencode | copilot")
+  .option("--model <name>", 'a model the harness offers (`mozart team models`); "" for its default')
+  .option("--count <n>", "how many agents (0 turns an optional role off)")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (role: string, o: { harness?: string; model?: string; count?: string; cwd: string }) => {
+    const repo = resolve(o.cwd);
+    if (o.harness === undefined && o.model === undefined && o.count === undefined)
+      throw new Error("give --harness, --model or --count");
+    const count = o.count === undefined ? undefined : Number(o.count);
+    if (count !== undefined && !Number.isInteger(count))
+      throw new Error(`--count ${o.count}: not a whole number`);
+    const cfg = applyRoleChanges(repo, { [role]: { harness: o.harness, model: o.model, count } });
+    const r = roleSetting(cfg, role);
+    console.log(`${role}: ${r.count} × ${r.harness}${r.model ? `/${r.model}` : " (default model)"}`);
+    if (r.model) {
+      const models = (await getAdapter(r.harness).models?.()) ?? [];
+      if (models.length && !models.includes(r.model))
+        console.log(
+          `note: ${r.harness} does not list "${r.model}" (\`mozart team models ${r.harness}\` lists them)`,
+        );
+    }
+    restartNote(repo);
+  });
+team
+  .command("edit")
+  .description("walk through the roles: pick each one's harness, model and agent count")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const repo = resolve(o.cwd);
+    const harnesses = await harnessChoices();
+    const rl = createInterface({ input: process.stdin, terminal: process.stdin.isTTY });
+    const lines = rl[Symbol.asyncIterator]();
+    const ask = async (q: string): Promise<string> => {
+      process.stdout.write(q);
+      const next = await lines.next();
+      if (next.done) throw new Error("input ended: nothing saved");
+      return next.value;
+    };
+    const r = await runTeamEditor(repo, harnesses, { ask, print: (l) => console.log(l) }).finally(() =>
+      rl.close(),
+    );
+    if (r.saved) restartNote(repo);
+  });
+team
+  .command("models")
+  .description("list the harnesses, whether each is ready, and the models it offers")
+  .argument("[harness]", "only this harness")
+  .option("--json", "print as JSON")
+  .action(async (only: string | undefined, o: { json?: boolean }) => {
+    const all = await harnessChoices(only);
+    if (o.json) return console.log(JSON.stringify(all, null, 2));
+    for (const h of all) {
+      console.log(`${h.id}  ${h.ready ? "ready" : `not ready${h.note ? ` (${h.note})` : ""}`}`);
+      console.log(h.models.length ? h.models.map((m) => `  ${m}`).join("\n") : "  (lists no models)");
+    }
+  });
+
+/** Each harness (or one), whether it is ready, and the models it lists. */
+async function harnessChoices(only?: string): Promise<HarnessChoice[]> {
+  const ids = only ? [only] : [...HARNESS_IDS];
+  return Promise.all(
+    ids.map(async (id) => {
+      const a = getAdapter(id);
+      const [caps, models] = await Promise.all([a.probe(), a.models?.() ?? Promise.resolve([])]);
+      const ready = caps.installed && caps.authenticated !== false;
+      const note = !caps.installed
+        ? "not installed"
+        : caps.authenticated === false
+          ? "not signed in"
+          : undefined;
+      return { id, ready, note, models: caps.installed ? models : [] };
+    }),
+  );
+}
+
+function restartNote(repo: string): void {
+  const held = new Ledger(repo).lockOwner();
+  if (held)
+    console.log(`mozart ${held.command} (pid ${held.pid}) is running: restart it to use the new team.`);
+}
 
 program
   .command("probe")

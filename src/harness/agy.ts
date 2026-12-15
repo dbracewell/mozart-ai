@@ -154,6 +154,12 @@ export class AgyAdapter implements HarnessAdapter {
     this.bin = bin;
   }
 
+  /** `agy models`: one "id<TAB>display name" line per model, after a "Fetching" line. */
+  async models(): Promise<string[]> {
+    const r = await execProbe(this.bin, ["models"]);
+    return r.ok ? agyModels(r.stdout) : [];
+  }
+
   async probe(): Promise<Capabilities> {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
@@ -193,4 +199,11 @@ export class AgyAdapter implements HarnessAdapter {
       req,
     );
   }
+}
+
+export function agyModels(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.split("\t")[0]!.trim())
+    .filter((id) => /^[a-z0-9][\w.-]*$/i.test(id));
 }

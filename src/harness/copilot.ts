@@ -267,6 +267,12 @@ export class CopilotAdapter implements HarnessAdapter {
     this.bin = bin;
   }
 
+  /** Copilot has no model list command; `copilot help config` lists the values of its `model` setting. */
+  async models(): Promise<string[]> {
+    const r = await execProbe(this.bin, ["help", "config"]);
+    return r.ok ? copilotModels(r.stdout) : [];
+  }
+
   async probe(): Promise<Capabilities> {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
@@ -319,4 +325,18 @@ export class CopilotAdapter implements HarnessAdapter {
       result: handle.result.then((r) => ({ ...r, usage: copilotUsageFile(usageFile) ?? r.usage })),
     };
   }
+}
+
+/** The quoted values listed under the `model` setting in `copilot help config`. */
+export function copilotModels(text: string): string[] {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => /^\s*`model`:/.test(l));
+  if (start < 0) return [];
+  const out: string[] = [];
+  for (const l of lines.slice(start + 1)) {
+    const m = /^\s*- "([^"]+)"\s*$/.exec(l);
+    if (!m) break;
+    out.push(m[1]!);
+  }
+  return out;
 }

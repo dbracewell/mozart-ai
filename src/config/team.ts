@@ -247,7 +247,8 @@ export function resolveTeam(cfg: TeamConfig, repo?: string): Team {
         name,
         role,
         harness,
-        model: o?.model ?? (harness === roleHarness ? roleModel : undefined),
+        // "" in team.yaml means the harness's own default model.
+        model: (o?.model ?? (harness === roleHarness ? roleModel : undefined)) || undefined,
         profile: profiles[rc.permissions] ?? PROFILES.auditor,
         prompt,
         timeoutSec: cfg.defaults.timeout_minutes * 60,

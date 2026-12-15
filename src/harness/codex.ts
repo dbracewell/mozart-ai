@@ -207,6 +207,12 @@ export class CodexAdapter implements HarnessAdapter {
     this.bin = bin;
   }
 
+  /** `codex debug models`: the catalog as JSON; the models shown in Codex's picker. */
+  async models(): Promise<string[]> {
+    const r = await execProbe(this.bin, ["debug", "models"]);
+    return r.ok ? codexModels(r.stdout) : [];
+  }
+
   async probe(): Promise<Capabilities> {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
@@ -240,5 +246,14 @@ export class CodexAdapter implements HarnessAdapter {
       },
       req,
     );
+  }
+}
+
+export function codexModels(json: string): string[] {
+  try {
+    const d = JSON.parse(json) as { models?: { slug?: string; visibility?: string }[] };
+    return (d.models ?? []).filter((m) => m.slug && m.visibility === "list").map((m) => m.slug!);
+  } catch {
+    return [];
   }
 }

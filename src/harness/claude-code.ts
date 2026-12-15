@@ -160,7 +160,16 @@ export class ClaudeStreamParser implements StreamParser {
   }
 }
 
-/** Permission profile → Claude Code flags. Write paths are also enforced after the run. */
+export const CLAUDE_MODELS = [
+  "opus",
+  "sonnet",
+  "haiku",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "claude-fable-5-2",
+];
+
 /** Git commands every shell-using role may run: inspecting and committing its own worktree (deleting and renaming files included; writes are checked after the run). */
 export const GIT_COMMANDS = [
   "git status",
@@ -280,6 +289,11 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   private readonly bin: string;
   constructor(bin = "claude") {
     this.bin = bin;
+  }
+
+  /** Claude Code lists no models: its aliases, then the current full IDs (any ID it accepts works). */
+  models(): Promise<string[]> {
+    return Promise.resolve(CLAUDE_MODELS);
   }
 
   async probe(): Promise<Capabilities> {

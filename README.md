@@ -112,7 +112,21 @@ mozart team
 | Tester | 1 | agy |
 | Security Engineer | 1 | agy |
 
-**To change the team,** create `.mozart/team.yaml`. Any role you list there overrides the default. For example, to put the reviewers on Claude Code:
+**To change the team,** use `mozart team` from the command line:
+
+```sh
+mozart team models                     # the harnesses, whether each is ready, and the models each offers
+mozart team models copilot             # one harness
+mozart team init                       # write .mozart/team.yaml with the default roles, to edit
+mozart team set engineer --harness copilot --model claude-sonnet-5.5
+mozart team set tester --harness claude-code --model sonnet
+mozart team set devops --count 1       # turn an optional role on (--count 0 turns it off)
+mozart team edit                       # walk through the roles, picking harnesses and models by number
+```
+
+Changing only the harness resets the role's model to that harness's default, since model names differ between harnesses. A change that would leave an invalid team (an unknown harness, no Program Manager) is refused and the file is left as it was. A running `mozart serve` or `mozart run` reads the team when it starts: restart it after a change.
+
+Or edit `.mozart/team.yaml` yourself. Any role you list there overrides the default. For example, to put the reviewers on Claude Code:
 
 ```yaml
 roles:

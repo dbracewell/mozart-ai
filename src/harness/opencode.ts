@@ -202,6 +202,17 @@ export class OpenCodeAdapter implements HarnessAdapter {
     this.bin = bin;
   }
 
+  /** `opencode models`: provider/model ids, signed-in and configured providers alike. */
+  async models(): Promise<string[]> {
+    const r = await execProbe(this.bin, ["models", "--standalone"]);
+    if (!r.ok) return [];
+    return r.stdout
+      .replace(/\x1b\[[0-9;]*m/g, "") // eslint-disable-line no-control-regex
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^[\w.-]+\/\S+$/.test(l));
+  }
+
   async probe(): Promise<Capabilities> {
     const v = await execProbe(this.bin, ["--version"]);
     if (v.missing || !v.ok) return { id: this.id, installed: false, notes: [`${this.bin} not runnable`] };
