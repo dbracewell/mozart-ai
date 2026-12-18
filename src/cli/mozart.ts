@@ -27,6 +27,12 @@ import { approve, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/human.ts";
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
 import { mirrorPlan } from "../workflow/mirror.ts";
+import {
+  changeSprint,
+  dropStories,
+  ledgerTarget,
+  type SprintChangeResult,
+} from "../workflow/sprint-change.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
@@ -439,6 +445,65 @@ program
       console.log(res.message);
       if (res.status === "failed") process.exitCode = 1;
       else await mirrorPlan(ctx.ledger, ctx.project, (l) => console.log(l));
+    } finally {
+      ctx.ledger.releaseLock();
+    }
+  });
+
+const ids = (v?: string): string[] =>
+  (v ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+program
+  .command("change")
+  .description(
+    "change the current sprint: the Scrum Master amends, replaces or adds stories, or pulls in follow-ups",
+  )
+  .argument("[request...]", 'what to change, e.g. "S-003 should also export CSV"')
+  .option("--cwd <dir>", "project directory", ".")
+  .option(
+    "--story <ids>",
+    "comma-separated stories the request is about (pulled into the sprint if outside it)",
+  )
+  .option("--follow-up <ids>", "comma-separated open follow-ups to do in this sprint")
+  .option("--drop <ids>", "comma-separated stories that have not started: back to the backlog (no agent)")
+  .action(async (words: string[], o: { cwd: string; story?: string; followUp?: string; drop?: string }) => {
+    const repo = resolve(o.cwd);
+    const body = {
+      request: words.join(" ").trim(),
+      stories: ids(o.story),
+      followUps: ids(o.followUp),
+      drop: ids(o.drop),
+    };
+    if (!body.request && !body.followUps.length && !body.drop.length)
+      throw new Error('say what to change (mozart change "..."), or use --follow-up or --drop');
+    const fwd = await forwardToServe(new Ledger(repo), "change", body);
+    if (fwd !== undefined) return console.log(fwd);
+    const wantsAgent = !!body.request || body.followUps.length > 0;
+    const ctx = await loadContext(repo, { probe: wantsAgent, onEvent: progress });
+    ctx.ledger.acquireLock("change");
+    const show = (res: SprintChangeResult) => {
+      for (const w of res.warnings) console.log(`warning: ${w}`);
+      console.log(res.status === "unchanged" ? `The sprint did not change: ${res.message}` : res.message);
+      if (res.status === "failed") process.exitCode = 1;
+    };
+    try {
+      let changed = false;
+      if (body.drop.length) {
+        show(dropStories(ctx.ledger, ledgerTarget(ctx.ledger), body.drop));
+        changed = true;
+      }
+      if (wantsAgent) {
+        const res = await changeSprint(ctx.rt, ctx.team, body, {
+          target: () => ledgerTarget(ctx.ledger),
+          log: (l) => console.log(l),
+        });
+        show(res);
+        changed ||= res.status === "changed";
+      }
+      if (changed) await mirrorPlan(ctx.ledger, ctx.project, (l) => console.log(l));
     } finally {
       ctx.ledger.releaseLock();
     }

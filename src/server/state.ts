@@ -23,6 +23,8 @@ export interface ServeStatus {
   message?: string;
   /** Set while `plan` runs in the server. */
   planning?: boolean;
+  /** Set while the Scrum Master changes the sprint (`change`). */
+  changing?: boolean;
   /** The PM is writing a status report. */
   reporting?: boolean;
   /** A PM chat turn is running. */

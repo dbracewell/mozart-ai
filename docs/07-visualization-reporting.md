@@ -18,7 +18,7 @@ The human should be able to answer, at a glance: *What is happening now? Are we 
 |------|---------|
 | **Home / Needs you** | Pending approvals (G1-G3), escalations, questions from agents, budget alerts. One-click approve/answer. |
 | **Board** | Kanban columns by story status (Ready, In progress, In review, Verified, Merged, Blocked). Cards show assignee agent, harness, elapsed time, cost. |
-| **Dependency graph** | DAG of stories coloured by status; waves as columns; critical path highlighted; click for details. |
+| **Dependency graph** | DAG of stories coloured by status; waves as columns; critical path highlighted; click for details. "Change the sprint" asks the Scrum Master for a change (doc 04); a story page has "Change this story", a follow-up "Do this sprint". |
 | **Team** | Each agent: role, harness/model, current story, utilization, success rate, cost. (Phase 5) The leaderboard per role and harness/model, and A/B experiment tables (doc 03). |
 | **Activity** | Live stream of agent events (messages, tool calls, file changes) per run, with drill-down to the full transcript. |
 | **Story detail** | Description, acceptance criteria, history timeline, runs, diffs, review findings, branch/PR links. |

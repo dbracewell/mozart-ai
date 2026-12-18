@@ -57,11 +57,30 @@ function readDir<S extends z.ZodType>(
   return out;
 }
 
-/** Validates the epics and stories the planning roles wrote. Pure check: writes nothing. */
-export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team): BacklogCheck {
+/**
+ * Validates the epics and stories the planning roles wrote. Pure check: writes nothing. With an
+ * `overlay` (a sprint change's staging folder), its story files replace or add to the backlog's.
+ */
+export function checkBacklog(
+  ledger: Ledger,
+  project: ProjectConfig,
+  team: Team,
+  overlay?: { dir: string; rel: string },
+): BacklogCheck {
   const errors: string[] = [];
   const epicFiles = readDir(ledger.path(LAYOUT.epics), EpicSchema, errors, "backlog/epics");
-  const storyFiles = readDir(ledger.path(LAYOUT.stories), StorySchema, errors, "backlog/stories");
+  let storyFiles = readDir(ledger.path(LAYOUT.stories), StorySchema, errors, "backlog/stories").map((f) => ({
+    ...f,
+    rel: "backlog/stories",
+  }));
+  if (overlay) {
+    const staged = readDir(overlay.dir, StorySchema, errors, overlay.rel).map((f) => ({
+      ...f,
+      rel: overlay.rel,
+    }));
+    const ids = new Set(staged.map((f) => f.value.id));
+    storyFiles = [...storyFiles.filter((f) => !ids.has(f.value.id)), ...staged];
+  }
   const epics = epicFiles.map((e) => e.value);
   const stories = storyFiles.map((s) => s.value);
 
@@ -77,8 +96,8 @@ export function checkBacklog(ledger: Ledger, project: ProjectConfig, team: Team)
   const roles = new Set(team.agents.map((a) => a.role));
   const implementers = new Set(teamRoles(team).implement.map((r) => r.name));
   const max = project.workflow.max_story_points;
-  for (const { file, value: s } of storyFiles) {
-    const where = `backlog/stories/${file}`;
+  for (const { file, value: s, rel } of storyFiles) {
+    const where = `${rel}/${file}`;
     if (file.replace(/\.ya?ml$/, "") !== s.id) errors.push(`${where}: file name must be ${s.id}.yaml`);
     if (s.estimate > max)
       errors.push(`${where}: estimate ${s.estimate} is over the limit of ${max} points: split the story`);
@@ -129,23 +148,29 @@ export function normalizeStories(
   check: BacklogCheck,
 ): string[] {
   const warnings: string[] = [];
-  const roles = new Set(team.agents.map((a) => a.role));
-  const now = new Date().toISOString();
   for (const s of check.stories) {
-    const needs: string[] = [];
-    for (const n of s.needs) {
-      const role = NEEDS_ALIASES[n] ?? n;
-      if (roles.has(role)) {
-        if (!needs.includes(role)) needs.push(role);
-      } else warnings.push(`${s.id}: no ${role} on the team, so that review is skipped`);
-    }
-    s.needs = needs;
-    s.branch = storyBranch(s, project.git.branch_prefix);
-    if (s.status === "draft") {
-      s.history.push({ at: now, from: "draft", to: "ready", reason: "backlog validated" });
-      s.status = "ready";
-    }
+    warnings.push(...normalizeStory(s, project, team));
     ledger.writeStory(s);
+  }
+  return warnings;
+}
+
+/** normalizeStories for one story, without writing it: returns the warnings. */
+export function normalizeStory(s: Story, project: ProjectConfig, team: Team): string[] {
+  const warnings: string[] = [];
+  const roles = new Set(team.agents.map((a) => a.role));
+  const needs: string[] = [];
+  for (const n of s.needs) {
+    const role = NEEDS_ALIASES[n] ?? n;
+    if (roles.has(role)) {
+      if (!needs.includes(role)) needs.push(role);
+    } else warnings.push(`${s.id}: no ${role} on the team, so that review is skipped`);
+  }
+  s.needs = needs;
+  s.branch = storyBranch(s, project.git.branch_prefix);
+  if (s.status === "draft") {
+    s.history.push({ at: new Date().toISOString(), from: "draft", to: "ready", reason: "backlog validated" });
+    s.status = "ready";
   }
   return warnings;
 }

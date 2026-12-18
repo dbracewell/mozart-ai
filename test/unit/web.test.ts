@@ -337,3 +337,25 @@ describe("portfolio", () => {
     expect(reach(p("d", { error: "gone" }))).toMatchObject({ tone: "critical", text: "gone" });
   });
 });
+
+describe("sprint change form", () => {
+  it("names the stories and follow-ups a request mentions", async () => {
+    const { changeBody } = await import("../../web/lib/change.ts");
+    expect(changeBody("  S-003 should also do u-7 and S-003 again ", ["S-001"])).toEqual({
+      request: "S-003 should also do u-7 and S-003 again",
+      stories: ["S-001", "S-003"],
+      followUps: ["U-7"],
+    });
+    expect(changeBody("")).toEqual({ request: "", stories: [], followUps: [] });
+  });
+
+  it("is offered only when the sprint can change", async () => {
+    const { changeBlocked } = await import("../../web/lib/change.ts");
+    const serve = { mode: "serve", engine: "running" } as const;
+    expect(changeBlocked(serve, { status: "started" })).toBeUndefined();
+    expect(changeBlocked({ ...serve, mode: "read_only" }, { status: "started" })).toBe("read-only");
+    expect(changeBlocked(serve, undefined)).toMatch(/no sprint/);
+    expect(changeBlocked(serve, { status: "done" })).toMatch(/done/);
+    expect(changeBlocked({ ...serve, changing: true }, { status: "planned" })).toMatch(/changing/);
+  });
+});

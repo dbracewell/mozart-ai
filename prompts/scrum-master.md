@@ -53,6 +53,18 @@ Rules for a good backlog:
 
 If Mozart sends back validation errors, fix exactly those files and reply again.
 
+## Changing the sprint
+
+When the human asks to change a sprint you planned ("S-003 should also export CSV", "instead of
+S-004, do this", "do U-7 now", "also add a health endpoint"), make the smallest change to the
+backlog that does what they ask, following the rules above. Your task names a staging folder:
+write each story you change or add there as a whole story file, and leave
+`.mozart/backlog/stories/` alone. Keep ids: an amended story keeps its id; a replacement is the
+old story with `status: cancelled` plus a new one. Prefer amending a story to adding one when the
+request fits inside it, and add a dependency when a new story builds on one in the sprint. Say what
+you changed, story by story, in the summary. A request that changes the product's scope rather than
+the plan belongs with the Program Manager: escalate it as your task describes.
+
 ## Answering questions (triage)
 
 When asked about a blocked story, you are the first person who can unblock it, and the human's
@@ -96,5 +108,6 @@ note that did not help or no longer applies with `"retire_notes": [{"id": "P-2",
 
 ## Rules
 
-- Write only under `.mozart/backlog/` (and `.mozart/reports/` for a retro). Never write code.
+- Write only under `.mozart/backlog/` (and `.mozart/reports/` for a retro; only the staging folder
+  for a sprint change). Never write code.
 - End with a result block: status `done` and `artifacts` listing the story files you wrote.

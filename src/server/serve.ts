@@ -20,6 +20,15 @@ import { Engine } from "../workflow/engine.ts";
 import { approve, GateError, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, HumanCommandError, retryStory } from "../workflow/human.ts";
 import { planProject } from "../workflow/planning.ts";
+import {
+  changeSprint,
+  checkChangeRequest,
+  dropStories,
+  ledgerTarget,
+  SprintChangeError,
+  type ChangeTarget,
+  type SprintChangeResult,
+} from "../workflow/sprint-change.ts";
 import { mirrorPlan } from "../workflow/mirror.ts";
 import type { Runtime } from "../workflow/runner.ts";
 import {
@@ -78,6 +87,7 @@ export class Serve {
   private paused = false;
   private closing = false;
   private planning = false;
+  private changing = false;
   private reporting = false;
   private planFailure?: { message: string; run?: string; next: boolean };
   /** A command changed something since the engine last started. */
@@ -121,6 +131,7 @@ export class Serve {
       engine: this.state,
       message: this.message,
       planning: this.planning,
+      changing: this.changing,
       reporting: this.reporting,
       planFailure: this.planFailure,
       chatBusy: this.chat?.isBusy ?? false,
@@ -204,6 +215,30 @@ export class Serve {
     this.dirty = true;
     if (this.engine) this.engine.refresh(stories);
     else this.wakeUp();
+  }
+
+  /** The stories a sprint change applies to: the running engine's, else the ledger's. */
+  private changeTarget(): ChangeTarget {
+    return this.engine?.changeTarget() ?? ledgerTarget(this.ledger);
+  }
+
+  private guard<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof SprintChangeError) throw new CommandError(e.message, 409);
+      throw e;
+    }
+  }
+
+  private changeMessage(res: SprintChangeResult): string {
+    const head =
+      res.status === "failed"
+        ? `Changing the sprint failed: ${res.message}`
+        : res.status === "unchanged"
+          ? `The sprint did not change: ${res.message}`
+          : res.message;
+    return [head, ...res.warnings.map((w) => `warning: ${w}`)].join("\n");
   }
 
   /** PM turns from the dashboard run through runRole: recorded, enforced and costed like any run. */
@@ -319,6 +354,7 @@ export class Serve {
     plan: (b) => {
       if (this.engine) throw new CommandError("the sprint is running: pause it before planning", 409);
       if (this.planning) throw new CommandError("planning is already running", 409);
+      if (this.changing) throw new CommandError("the sprint is being changed", 409);
       this.planning = true;
       this.planFailure = undefined;
       this.setState("planning", "Planning...");
@@ -353,6 +389,55 @@ export class Serve {
           this.wakeUp();
         });
       return "Planning started: the Tech Manager and Scrum Master are at work (see the dashboard).";
+    },
+    change: (b) => {
+      if (this.planning || this.changing)
+        throw new CommandError(
+          this.changing ? "the sprint is already being changed" : "planning is running",
+          409,
+        );
+      const request = typeof b.request === "string" ? b.request.trim() : "";
+      const stories = strs(b.stories);
+      const followUps = strs(b.followUps);
+      const drop = strs(b.drop);
+      const lines: string[] = [];
+      if (drop.length) {
+        const res = this.guard(() => dropStories(this.ledger, this.changeTarget(), drop));
+        lines.push(this.changeMessage(res));
+        if (!res.mirrored) void mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+        this.changed();
+      }
+      if (!request && !followUps.length) {
+        if (!drop.length) throw new CommandError("say what to change, or name a follow-up to do now");
+        return lines.join("\n");
+      }
+      const req = { request, stories, followUps };
+      this.guard(() => checkChangeRequest(this.ledger, req));
+      this.changing = true;
+      // With the engine stopped, keep it stopped until the change is applied (as for planning).
+      const idle = !this.engine;
+      if (idle) this.planning = true;
+      this.setState(idle ? "planning" : this.state, "The Scrum Master is changing the sprint...");
+      const work = changeSprint(this.rt, this.team, req, {
+        target: () => this.changeTarget(),
+        log: (l) => this.log(l),
+      });
+      this.engine?.hold(stories, work);
+      void work
+        .then(async (res) => {
+          if (res.status === "changed" && !res.mirrored)
+            await mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+          return this.changeMessage(res);
+        })
+        .catch((e: unknown) => `Changing the sprint failed: ${(e as Error).message}`)
+        .then((message) => {
+          this.changing = false;
+          if (idle) this.planning = false;
+          this.setState(this.engine ? this.state : this.paused ? "paused" : "idle", message);
+          this.changed();
+          this.wakeUp();
+        });
+      return [...lines, "The Scrum Master is changing the sprint (see the dashboard)."].join("\n");
     },
     report: () => {
       if (this.engine) throw new CommandError("the sprint is running: the report waits until it stops", 409);

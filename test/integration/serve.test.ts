@@ -67,6 +67,38 @@ async function until<T>(f: () => Promise<T> | T, ok: (v: T) => boolean, ms = 10_
 }
 
 describe("mozart serve", () => {
+  it("changes a running sprint: the Scrum Master pulls in a story and the engine builds it", async () => {
+    const slow: FakeTurn = { ...eng("S-001"), steps: [{ sleepMs: 1200 }, ...eng("S-001").steps!] };
+    const smChange: FakeTurn = {
+      when: "The human wants to change",
+      steps: [],
+      final: RESULT_DONE({ summary: "pulled in S-002" }),
+    };
+    const p = await sprintProject(
+      { turns: [slow, eng("S-002"), smChange] },
+      [
+        { id: "S-001", areas: ["src/a/"] },
+        { id: "S-002", areas: ["src/b/"] },
+      ],
+      { project: { workflow: { sprint_points: 2 } } },
+    );
+    expect(p.ledger.currentSprint()!.stories).toEqual(["S-001"]);
+    const s = await start(p);
+    await until(
+      () => get<DashboardState>(s, "/api/state"),
+      (st) => st.serve.engine === "running",
+    );
+    expect((await post(s, "change", {})).status).toBe(400);
+    expect((await post(s, "change", { request: "do S-002 now", stories: ["S-002"] })).status).toBe(200);
+    expect((await post(s, "change", { request: "again" })).status).toBe(409);
+    const st = await until(
+      () => get<DashboardState>(s, "/api/state"),
+      (x) => x.stories.find((c) => c.id === "S-002")?.status === "done" && !x.serve.changing,
+    );
+    expect(st.serve.message ?? "").not.toMatch(/failed/);
+    expect(p.ledger.sprints()[0]!.stories).toEqual(["S-001", "S-002"]);
+  });
+
   it("writes the PM report from the dashboard", async () => {
     const p = await fakeProject({
       turns: [

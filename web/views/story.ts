@@ -4,6 +4,7 @@ import { ago, clock, duration, roleLabel, STATUS_LABEL, usd } from "../lib/forma
 import type { FollowUp, RunRecord, Story } from "../lib/types.ts";
 import { command, config, getJson, useStore } from "../store.ts";
 import { Empty, html, PrPill, Section, StatusPill, StoryLink } from "../ui.ts";
+import { ChangeSprint } from "./change.ts";
 
 interface Detail {
   story: Story;
@@ -112,6 +113,14 @@ export function StoryView({ id }: { id: string }) {
               Cancel the story
             </button>
           </div>`
+        : null
+    }
+    ${
+      !config.readOnly && !["done", "merged", "cancelled", "verified", "merging"].includes(s.status)
+        ? html`<details class="change-story">
+            <summary>Change this story</summary>
+            <${ChangeSprint} story=${s.id} />
+          </details>`
         : null
     }
     <div class="grid2">

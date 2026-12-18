@@ -182,6 +182,20 @@ mozart plan --show
 
 - Re-run one step with `mozart plan --redo design` or `mozart plan --redo backlog`.
 - Or edit the files yourself and check them with `mozart plan --check`.
+- Or ask the Scrum Master for a specific change (see below).
+
+**Change the sprint** without going back to the PM, before it starts or while it runs:
+
+```sh
+mozart change "S-003 should also export CSV"          # amend a story
+mozart change "instead of S-004, add a JSON importer"  # replace one
+mozart change --follow-up U-7                          # do a follow-up in this sprint
+mozart change --story S-012 "do this now"              # pull a backlog story in
+mozart change "also add a /health endpoint"            # add work
+mozart change --drop S-005                             # back to the backlog (no agent)
+```
+
+The Scrum Master makes the smallest change that does what you ask, and Mozart validates it like a plan. A story that has started is not rewritten: the change goes to its engineer, and the story goes back for changes before it can merge. A story that is verified or finished cannot change; ask for a new story instead. A change before the sprint starts needs `mozart approve sprint` again. A change of product scope (a new feature) belongs with the PM: the Scrum Master says so and changes nothing. In the dashboard, use **Change the sprint** on the Plan page, **Change this story** on a story, or **Do this sprint** on a follow-up.
 
 **If the design has a high-risk epic,** you approve the design first (gate G2):
 

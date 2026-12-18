@@ -28,7 +28,7 @@ const Timestamped = { at: z.string() };
 /** Context carried into the story's next run: answers, reviewer findings, failing test output. */
 export const StoryNoteSchema = z.object({
   ...Timestamped,
-  kind: z.enum(["answer", "findings", "test_failure", "prior_attempt", "conflict", "human"]),
+  kind: z.enum(["answer", "findings", "test_failure", "prior_attempt", "conflict", "human", "change"]),
   text: z.string(),
   /** Set once the note has been given to a resumed session, which then already has it. */
   delivered: z.boolean().default(false),

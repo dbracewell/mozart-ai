@@ -29,6 +29,7 @@ import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } fro
 import { needsYou } from "./needs-you.ts";
 import { planPostSprint } from "./post-sprint.ts";
 import { runRetro } from "./retro.ts";
+import type { ChangeTarget } from "./sprint-change.ts";
 import { TERMINAL, transition } from "./story-machine.ts";
 
 export interface EngineOptions {
@@ -102,6 +103,10 @@ export class Engine {
   private readonly mirror: IssueMirror | undefined;
   /** Sleeping PR polls, woken by checkPrs() or a stop. */
   private wakers = new Set<() => void>();
+  /** Stories a sprint change is about: they do not start until it is applied (hold()). */
+  private held = new Map<string, number>();
+  /** Sprint changes being planned: the sprint does not finish before they are applied. */
+  private holds = new Set<Promise<unknown>>();
 
   constructor(rt: Runtime, team: Team, opts: EngineOptions = {}) {
     this.rt = { ...rt, signal: this.controller.signal };
@@ -214,6 +219,66 @@ export class Engine {
     this.poke();
   }
 
+  /**
+   * While a sprint change is being planned (until `until` settles): the stories it names do not
+   * start, and the sprint does not finish, so the change has a sprint to go into.
+   */
+  hold(ids: string[], until: Promise<unknown>): void {
+    for (const id of ids) this.held.set(id, (this.held.get(id) ?? 0) + 1);
+    const p = until.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.holds.add(p);
+    void p.then(() => {
+      this.holds.delete(p);
+      for (const id of ids) {
+        const n = (this.held.get(id) ?? 1) - 1;
+        if (n > 0) this.held.set(id, n);
+        else this.held.delete(id);
+      }
+      this.poke();
+    });
+  }
+
+  /**
+   * The engine's stories, for a sprint change made while it runs (src/workflow/sprint-change.ts).
+   * Undefined until the sprint is loaded.
+   */
+  changeTarget(): ChangeTarget | undefined {
+    const sprint = this.sprint;
+    if (!sprint) return undefined;
+    // Stories outside the sprint, read once, so a change edits one object per story.
+    const outside = new Map<string, Story | undefined>();
+    const read = (id: string) => {
+      if (!outside.has(id)) outside.set(id, this.safeRead(id));
+      return outside.get(id);
+    };
+    return {
+      sprint: () => sprint,
+      story: (id) => this.stories.get(id) ?? read(id),
+      busy: (id) => this.storyBusy(id),
+      save: (s) => this.save(s),
+      setStatus: (s, to, reason) => this.to(s, to, reason),
+      added: (list) => {
+        for (const s of list) {
+          this.stories.set(s.id, s);
+          if (!this.order.includes(s.id)) this.order.push(s.id);
+          this.mirror?.sync(s);
+        }
+        this.mirror?.syncSprint(sprint);
+        this.poke();
+      },
+      removed: (ids) => {
+        for (const id of ids) this.stories.delete(id);
+        this.order = this.order.filter((id) => !ids.includes(id));
+        this.poke();
+      },
+      saveSprint: (sp) => this.ledger.writeSprint(sp),
+      mirrors: true,
+    };
+  }
+
   stop(): void {
     if (this.stopping) return;
     this.stopping = true;
@@ -300,6 +365,14 @@ export class Engine {
     for (;;) {
       if (!this.stopping && !this.budgetHit) this.schedule();
       if (this.tasks.size === 0) {
+        if (this.holds.size && !this.stopping) {
+          this.log("Waiting for the sprint change...");
+          await Promise.race([
+            ...this.holds,
+            new Promise((r) => this.controller.signal.addEventListener("abort", r)),
+          ]);
+          continue;
+        }
         const wait = this.nextWake();
         if (wait !== undefined && !this.stopping) {
           this.log(`Rate limited: waiting ${Math.ceil(wait / 1000)}s before retrying...`);
@@ -533,7 +606,7 @@ export class Engine {
   private nextAction(s: Story): Action | undefined {
     switch (s.status) {
       case "ready":
-        if (!this.depsReady(s)) return undefined;
+        if (this.held.has(s.id) || !this.depsReady(s)) return undefined;
       // falls through
       case "changes_requested": {
         const role = s.roles[0] ?? ROLE.engineer;
@@ -874,7 +947,8 @@ export class Engine {
         res.result.outcome === "cancelled" ? "interrupted" : "rate limited",
       );
     }
-    for (const n of s.notes) n.delivered = true;
+    // Only the notes this run was given: one added meanwhile (a sprint change) waits for the next.
+    for (const n of pending) n.delivered = true;
     if (res.result.sessionId) s.session = { harness: agent.harness, id: res.result.sessionId, cwd: wt.path };
 
     if (!succeeded(res) || res.result.agentResult!.status === "failed")
@@ -919,6 +993,9 @@ export class Engine {
     s.files_changed = (await git(wt.path, ["diff", "--name-only", `${this.base(s)}...HEAD`]))
       .split("\n")
       .filter(Boolean);
+    // The human changed the story while this run worked on it: straight back, with the change.
+    if (s.notes.some((n) => n.kind === "change" && !n.delivered))
+      return this.to(s, "changes_requested", "the story changed while it was implemented");
     this.to(s, "in_review", ar.summary.slice(0, 200));
     this.evaluateReviews(s);
   }
@@ -1067,6 +1144,12 @@ export class Engine {
     if (this.pendingReviews(s).length) return this.save(s);
     const cur = s.reviews.filter((r) => r.cycle === s.review_cycles && r.verdict !== "error");
     const failed = cur.filter((r) => r.verdict === "fail");
+    // The human changed the story after its engineer finished: back to them before it can merge.
+    const change = s.notes.some((n) => n.kind === "change" && !n.delivered);
+    if (!failed.length && change) {
+      s.review_cycles += 1;
+      return this.to(s, "changes_requested", "the story changed after it was implemented");
+    }
     if (!failed.length)
       return this.to(s, "verified", s.needs.length ? `${s.needs.join(", ")} passed` : "no reviews needed");
     this.note(

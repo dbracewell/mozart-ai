@@ -17,7 +17,7 @@ const GATE_REVIEW: Record<string, { href: string; label: string }[]> = {
   ],
 };
 
-function Busy({
+export function Busy({
   onClick,
   children,
   kind = "primary",
@@ -190,8 +190,11 @@ function Next({ st }: { st: DashboardState }) {
               ${running.length ? html`${running.map((x, i) => html`${i ? ", " : ""}<${StoryLink} id=${x.id} /> (${x.active?.kind})`)}` : "Between runs."}
             </p>`
         : s.engine === "planning"
-          ? html`<h3>Planning</h3>
-              <p>The Tech Manager and Scrum Master are at work. Their runs appear in Activity.</p>`
+          ? s.changing
+            ? html`<h3>Changing the sprint</h3>
+                <p>The Scrum Master is working on your change. Its run appears in Activity.</p>`
+            : html`<h3>Planning</h3>
+                <p>The Tech Manager and Scrum Master are at work. Their runs appear in Activity.</p>`
           : s.engine === "paused"
             ? html`<h3>Paused</h3>
                 <p>Running agents were stopped; resume to continue the sprint.</p>`

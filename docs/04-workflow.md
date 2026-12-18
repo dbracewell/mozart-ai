@@ -117,9 +117,16 @@ A post-sprint task that changes nothing goes from `in_progress` straight to `don
 
 Phase 1 implements steps 1 and 3: a blocked story gets one SM triage run (repo root, planner profile) that answers from the design, ADRs and brief, or hands the question to the human (`mozart answer`). Routing to the TM or PM comes later. Escalated stories (retries or review cycles used up, story budget spent, merge conflict not resolved) wait for `mozart retry` or `mozart cancel`.
 
-## Change requests mid-sprint
+## Changing the sprint (built: `mozart change`)
 
-Human tells the PM; PM writes a change request with impact (stories affected, estimate delta). Human approves; SM updates backlog; in-flight stories that are invalidated are cancelled or re-scoped.
+A change to the plan goes to the Scrum Master, not the PM: "S-003 should also export CSV", "instead of S-004, do Y", "do U-7 now", "also add a health endpoint". `mozart change "<request>" [--story ids] [--follow-up ids] [--drop ids]`, or the dashboard (Change the sprint on the Plan page, Change this story on a story, Do this sprint on a follow-up; the dashboard names the `S-`/`U-` ids a request mentions). Product changes still go through the PM and G1. `src/workflow/sprint-change.ts`:
+
+1. The SM runs once (run kind `backlog`) with the request, the stories and follow-ups it names, the sprint and the unfinished backlog. It writes each story it changes or adds, whole, to a staging folder (`.mozart/backlog/changes/C-n/`), never to `backlog/stories/`; a story it writes there anyway is moved to the staging folder and the backlog's copy is restored. Amend keeps the id; replace is the old story with `status: cancelled` plus a new one; new ids continue the numbering. A product-scope request comes back as `needs_input` with `escalate: product`, and nothing changes.
+2. Validation is the backlog's (`checkBacklog` with the staged files over the backlog), plus: a verified, merging or finished story cannot change, and only a ready story can be cancelled. Repair rounds as for planning.
+3. The change is applied to the authoritative stories: the running engine's (`Engine.changeTarget()`) when `mozart serve` runs the sprint, else the ledger's. A ready story takes every field. A started story (in progress, in review, changes requested, blocked, escalated) takes only title, description, acceptance criteria and estimate, plus a `change` note for its engineer; the engine sends it back to `changes_requested` when its implement run or its reviews finish with the note undelivered. New stories, changed stories from outside the sprint, named ones and their unfinished dependencies join the sprint; waves and points are recomputed (going over `sprint_points` is a warning). Follow-ups the change took are `planned`.
+4. Events: `sprint.changed` and `human.intervention`. Before the sprint starts the change also writes `plan.ready`, so G3 is asked again; a started sprint keeps running.
+
+While the SM works on a change, the engine does not start the stories it names and does not finish the sprint (`Engine.hold`). `--drop` takes stories that have not started out of the sprint, back to the backlog, with no agent; one that a staying story depends on cannot leave alone.
 
 ## Human touchpoints summary
 

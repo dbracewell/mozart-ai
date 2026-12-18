@@ -7,7 +7,7 @@ import type { ProjectConfig } from "../config/project.ts";
 import type { RoleSummary } from "../config/team.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import { LAYOUT, MOZART_DIR, type Ledger } from "../ledger/ledger.ts";
-import type { Epic, FollowUp, Story, StoryNote } from "../ledger/schemas.ts";
+import type { Epic, FollowUp, Sprint, Story, StoryNote } from "../ledger/schemas.ts";
 import { cachedRepoMap, renderRepoMap } from "../memory/repo-map.ts";
 import { storyQuery, type SearchHit } from "../memory/search.ts";
 import { designExcerpt } from "./design.ts";
@@ -213,6 +213,7 @@ export class ContextBroker {
       prior_attempt: "Previous attempt",
       conflict: "Merge conflict",
       human: "Note from the human",
+      change: "The human changed this story",
     };
     return cap(
       notes.map((n) => `### ${label[n.kind]} (${n.at.slice(0, 16)})\n\n${n.text.trim()}`).join("\n\n"),
@@ -415,6 +416,74 @@ export class ContextBroker {
           "- New stories may depend on existing ones; finished stories count as already merged.",
           "- If nothing needs doing, write no stories and say so in the summary.",
         ].join("\n"),
+      ]),
+    );
+  }
+
+  /**
+   * A sprint change (src/workflow/sprint-change.ts): the human's request, the sprint, the stories and
+   * follow-ups it names. The SM writes changed and new story files to `stageDir` only.
+   */
+  sprintChange(
+    roles: { implement: RoleSummary[]; review: RoleSummary[] },
+    c: {
+      request: string;
+      sprint: Sprint;
+      stories: Story[];
+      named: string[];
+      followUps: FollowUp[];
+      nextId: string;
+      stageDir: string;
+    },
+  ): string {
+    const list = (rs: RoleSummary[]) => rs.map((r) => `\n  - ${r.name}: ${r.description}`).join("");
+    const byId = new Map(c.stories.map((s) => [s.id, s]));
+    const line = (s: Story) =>
+      `- ${s.id} [${s.status}] (${s.estimate}p) ${s.title}${s.depends_on.length ? ` ← ${s.depends_on.join(", ")}` : ""}`;
+    const inSprint = c.sprint.stories.map((id) => byId.get(id)).filter((s): s is Story => !!s);
+    const backlog = c.stories.filter(
+      (s) => !c.sprint.stories.includes(s.id) && !["done", "merged", "cancelled"].includes(s.status),
+    );
+    const named = c.named.map((id) => byId.get(id)).filter((s): s is Story => !!s);
+    return this.done(
+      join2([
+        `Project: ${this.project.project}. The human wants to change ${c.sprint.id} (${c.sprint.status}). Make the smallest change to the backlog that does what they ask.`,
+        section("The human's request", c.request),
+        named.length
+          ? section(
+              "Stories the request is about",
+              named
+                .map(
+                  (s) =>
+                    `### ${s.id} [${s.status}]: ${s.title}\n\nFile: .mozart/backlog/stories/${s.id}.yaml\n\n${s.description.trim()}\n\nAcceptance criteria:\n${s.acceptance_criteria.map((a) => `- ${a}`).join("\n")}`,
+                )
+                .join("\n\n"),
+            )
+          : "",
+        c.followUps.length
+          ? section(
+              "Follow-ups to do in this sprint",
+              `Turn each into a story (or fold it into a story you change), and list its id in that story's \`follow_ups\` field.\n${c.followUps.map((u) => `- ${u.id} (${u.story}, ${u.source}): ${u.text}`).join("\n")}`,
+            )
+          : "",
+        section(`Stories in ${c.sprint.id}`, inSprint.map(line).join("\n")),
+        backlog.length ? section("Unfinished stories outside the sprint", backlog.map(line).join("\n")) : "",
+        section(
+          "How to make the change",
+          [
+            `- Do not edit \`.mozart/backlog/stories/\`. Write every story you change or add, as a whole story file in the usual format, to \`${c.stageDir}/<id>.yaml\`: Mozart applies them when they validate.`,
+            "- To change a story, copy its file there and edit it. A `ready` story can change in any field. A story that has started (in progress, in review, changes requested, blocked, escalated) can only have its title, description, acceptance criteria and estimate changed: Mozart passes the change to its engineer. A story that is verified, merging or finished cannot change: add a new story instead.",
+            "- To replace a story, write its file with `status: cancelled`, plus the new story. Only a `ready` story can be cancelled this way.",
+            `- New stories are numbered from ${c.nextId}. They join the sprint, as does any story outside the sprint that you change. They may depend on any story; finished ones count as merged.`,
+            `- Story estimates must be at most ${this.project.workflow.max_story_points} points.`,
+            `- Roles that can implement a story (\`roles\`, first entry; default engineer):${list(roles.implement)}`,
+            roles.review.length
+              ? `- Review roles available for \`needs\`:${list(roles.review)}`
+              : "- Review roles available for `needs`: none (leave needs empty).",
+            '- If the request is a product change that the features do not cover (a new feature, a change of scope), write nothing: reply with status `needs_input` and `"escalate": "product"`, and say in the summary that the human should take it to the Program Manager.',
+            "- In the summary, say what you changed, story by story.",
+          ].join("\n"),
+        ),
       ]),
     );
   }

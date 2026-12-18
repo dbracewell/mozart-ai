@@ -2,7 +2,8 @@
 import { layoutGraph } from "../lib/layout.ts";
 import { STATUS_LABEL, statusTone } from "../lib/format.ts";
 import { useStore } from "../store.ts";
-import { Empty, html } from "../ui.ts";
+import { Empty, html, Section } from "../ui.ts";
+import { ChangeSprint } from "./change.ts";
 
 export function Graph() {
   const { state: st } = useStore();
@@ -25,6 +26,19 @@ export function Graph() {
         ${critPts} of ${sp.points} points (${sp.criticalPath.join(" → ") || "none"}).
       </p>
     </div>
+    ${
+      sp.status !== "done"
+        ? html`<${Section}
+            title="Change the sprint"
+            aside=${html`<span class="muted small"
+              >The Scrum Master amends, replaces or adds stories. Before the sprint starts, approve it again
+              afterwards.</span
+            >`}
+          >
+            <${ChangeSprint} />
+          <//>`
+        : null
+    }
     <div class="legend">
       ${(["neutral", "active", "warning", "critical", "good"] as const).map((t) => html`<span class=${`lg tone-${t}`}><i></i>${{ neutral: "Ready", active: "Working", warning: "Blocked or failed", critical: "Escalated", good: "Done" }[t]}</span>`)}
       <span class="lg crit-key"><i></i>Critical path</span>

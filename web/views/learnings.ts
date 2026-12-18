@@ -3,6 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { ago } from "../lib/format.ts";
 import type { FollowUp, Learning, PromptNote, SearchHit } from "../lib/types.ts";
+import { changeBlocked } from "../lib/change.ts";
 import { command, config, getJson, useStore } from "../store.ts";
 import { Empty, html, Section, StoryLink } from "../ui.ts";
 
@@ -172,6 +173,7 @@ export function Learnings() {
   const ls = learnings.filter((l) => showAll || l.status === "pending");
   const us = followUps.filter((u) => showAll || u.status === "open");
   const ro = config.readOnly;
+  const canDoNow = !!st && !changeBlocked(st.serve, st.sprint);
   return html`<div class="page">
     <div class="page-head">
       <h1>Memory</h1>
@@ -200,7 +202,7 @@ export function Learnings() {
                         <div class="muted small">${u.source} · ${ago(u.created)}</div>
                       </td>
                       <td>
-                        ${u.status === "open" && !ro ? html`<button class="btn ghost small" onClick=${() => act("follow-ups", { dismiss: [u.id] })}>Dismiss</button>` : html`<span class="muted">${u.status}</span>`}
+                        ${u.status === "open" && !ro ? html`<button class="btn ghost small" disabled=${!canDoNow} title=${canDoNow ? "The Scrum Master adds it to the current sprint" : "No sprint to add it to"} onClick=${() => act("change", { request: "", followUps: [u.id] })}>Do this sprint</button> <button class="btn ghost small" onClick=${() => act("follow-ups", { dismiss: [u.id] })}>Dismiss</button>` : html`<span class="muted">${u.status}</span>`}
                       </td>
                     </tr>`,
                 )}
