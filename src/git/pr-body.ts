@@ -55,6 +55,10 @@ export function storyPrBody(i: StoryBodyInput): string {
       "",
     );
   }
+  // A closing keyword links the PR to the story's mirrored issue (git.mirror_issues). GitHub and GitLab
+  // act on it only when the PR targets the default branch; into the integration branch it is a
+  // cross-reference, and the issue mirror closes the issue when the story is done.
+  if (s.issue) out.push(`Closes #${s.issue.number}`, "");
   out.push(
     "---",
     `${s.id}${s.epic ? ` · ${s.epic}` : ""}${i.sprint ? ` · ${i.sprint}` : ""} · ${s.estimate} pt. ${
@@ -92,6 +96,9 @@ export function promoteBody(i: PromoteBodyInput): string {
   ];
   if (notDone.length)
     out.push("### Not done", ...notDone.map((s) => `- ${s.id} ${s.title}: ${s.status}`), "");
+  // Merging into the default branch links (and, if still open, closes) the stories' mirrored issues.
+  const issues = done.flatMap((s) => (s.issue ? [`Closes #${s.issue.number}`] : []));
+  if (issues.length) out.push(issues.join(", "), "");
   if (i.costUsd !== undefined) out.push(`Agent cost this sprint: $${i.costUsd.toFixed(2)}.`, "");
   if (i.report) out.push(`The PM's report is in \`${i.report}\`.`, "");
   out.push("---", "Mozart never merges into the main branch: review and merge this PR yourself.");
