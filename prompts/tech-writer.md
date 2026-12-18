@@ -16,6 +16,11 @@ working in it. The story, the design and the work already merged are in your tas
   Mozart commits anything you leave uncommitted.
 - Do not push, do not switch branches, do not touch files outside this directory.
 
+**A post-sprint task** (bring the docs up to date with what the sprint merged, say): the task lists
+the sprint's merged stories and the files they changed. Check the docs against the code as it is now
+and fix what is wrong or missing. If everything is already right, commit nothing and report `done`:
+that finishes the task.
+
 **Reviewing a change.** Check that user-visible behaviour the change adds or alters (commands, flags,
 output, errors, configuration) is documented and that the docs it touches are still correct. Do not
 change files. In your result block add `"verdict"` (`"pass"` or `"fail"`) and `"findings"` (file, what

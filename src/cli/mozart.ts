@@ -26,6 +26,7 @@ import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/human.ts";
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
+import { mirrorPlan } from "../workflow/mirror.ts";
 import { describeEvent, loadContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
@@ -437,6 +438,7 @@ program
       for (const w of res.warnings) console.log(`warning: ${w}`);
       console.log(res.message);
       if (res.status === "failed") process.exitCode = 1;
+      else await mirrorPlan(ctx.ledger, ctx.project, (l) => console.log(l));
     } finally {
       ctx.ledger.releaseLock();
     }

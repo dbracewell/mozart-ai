@@ -9,6 +9,22 @@ export const DEFAULT_IMAGE = "mozart-agent:1";
 
 const Gate = z.enum(["required", "auto"]);
 
+/** A task for an agent at the end of each sprint (workflow.post_sprint). */
+export const PostSprintTaskSchema = z.object({
+  /** The team role that does it; its profile must extend engineer (tech_writer, engineer, devops...). */
+  role: z.string().min(1),
+  title: z.string().min(1),
+  /** What to do. The agent is also told what the sprint merged. */
+  task: z.string().min(1),
+  /** Reviews, as in a story's `needs` (tester, security, code_reviewer, or another review role). */
+  needs: z.array(z.string()).default([]),
+  areas: z.array(z.string()).default([]),
+  acceptance_criteria: z.array(z.string()).default([]),
+  /** Run it even when the sprint merged nothing. */
+  always: z.boolean().default(false),
+});
+export type PostSprintTask = z.infer<typeof PostSprintTaskSchema>;
+
 export const ProjectConfigSchema = z.object({
   version: z.literal(1).default(1),
   project: z.string(),
@@ -40,6 +56,8 @@ export const ProjectConfigSchema = z.object({
       promote_pr: z.boolean().default(true),
       /** One-way: an issue per story on the forge, updated as its status changes. */
       mirror_issues: z.boolean().default(false),
+      /** With mirror_issues: a milestone per sprint, holding its stories' issues, closed when the sprint ends (GitHub). */
+      mirror_milestones: z.boolean().default(true),
       /** First poll interval for PR status; doubles up to 60 s. */
       poll_seconds: z.number().positive().default(10),
     })
@@ -83,6 +101,11 @@ export const ProjectConfigSchema = z.object({
       test_timeout_minutes: z.number().positive().default(10),
       /** The Scrum Master's retro at sprint end (writes reports/<sprint>-retro.md, curates learnings). */
       retro: z.boolean().default(true),
+      /**
+       * Tasks run when every story of a sprint is finished, before the retro: each becomes a story for
+       * `role` (one that can implement, e.g. tech_writer) and merges like any other.
+       */
+      post_sprint: z.array(PostSprintTaskSchema).default([]),
     })
     .prefault({}),
   budget: z

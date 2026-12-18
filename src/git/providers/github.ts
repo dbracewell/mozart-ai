@@ -9,6 +9,8 @@ import type {
   GitProvider,
   IssueInput,
   MergeMethod,
+  Milestone,
+  MilestoneInput,
   OpenChangeRequest,
   ProbeResult,
   ReviewState,
@@ -290,6 +292,7 @@ export class GitHubProvider implements GitProvider {
     await this.ensureLabels(o.labels);
     const argv = ["issue", "create", "--title", o.title, "--body-file", o.bodyFile];
     for (const l of o.labels) argv.push("--label", l);
+    if (o.milestone) argv.push("--milestone", o.milestone);
     const url = (await this.gh(argv)).trim();
     return { number: Number(/\/issues\/(\d+)/.exec(url)?.[1] ?? 0), url };
   }
@@ -305,12 +308,47 @@ export class GitHubProvider implements GitProvider {
     for (const l of o.labels.filter((l) => !have.has(l))) argv.push("--add-label", l);
     for (const l of [...have].filter((l) => !o.labels.includes(l) && l.startsWith("status:")))
       argv.push("--remove-label", l);
+    if (o.milestone) argv.push("--milestone", o.milestone);
     await this.gh(argv);
     const open = view.state !== "CLOSED";
     if (o.closed && open) await this.gh(["issue", "close", String(n)]);
     if (!o.closed && !open) await this.gh(["issue", "reopen", String(n)]);
   }
+
+  // Milestones have no gh subcommand: the REST API through `gh api`, the description read from a file.
+  async findMilestone(title: string): Promise<Milestone | undefined> {
+    const all = JSON.parse(
+      await this.gh(["api", "repos/{owner}/{repo}/milestones?state=all&per_page=100"]),
+    ) as GhMilestone[];
+    const m = all.find((x) => x.title === title);
+    return m && toMilestone(m);
+  }
+
+  async createMilestone(o: MilestoneInput): Promise<Milestone> {
+    const argv = ["api", "-X", "POST", "repos/{owner}/{repo}/milestones", "-f", `title=${o.title}`];
+    argv.push("-F", `description=@${o.bodyFile}`, "-f", `state=${o.closed ? "closed" : "open"}`);
+    return toMilestone(JSON.parse(await this.gh(argv)) as GhMilestone);
+  }
+
+  async updateMilestone(n: number, o: MilestoneInput): Promise<void> {
+    const argv = ["api", "-X", "PATCH", `repos/{owner}/{repo}/milestones/${n}`, "-f", `title=${o.title}`];
+    argv.push("-F", `description=@${o.bodyFile}`, "-f", `state=${o.closed ? "closed" : "open"}`);
+    await this.gh(argv);
+  }
 }
+
+interface GhMilestone {
+  number: number;
+  title: string;
+  html_url: string;
+  state: string;
+}
+
+const toMilestone = (m: GhMilestone): Milestone => ({
+  number: m.number,
+  url: m.html_url,
+  state: m.state === "closed" ? "closed" : "open",
+});
 
 function tail(text: string, max: number): string {
   return text.length <= max ? text : `…\n${text.slice(-max)}`;

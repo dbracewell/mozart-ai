@@ -52,6 +52,15 @@ export interface FakeIssue {
   body: string;
   labels: string[];
   state: "OPEN" | "CLOSED";
+  /** The milestone's title (gh). */
+  milestone?: string;
+}
+
+export interface FakeMilestone {
+  number: number;
+  title: string;
+  description: string;
+  state: "open" | "closed";
 }
 
 export interface FakeForgeState {
@@ -70,6 +79,7 @@ export interface FakeForgeState {
   used?: Record<string, number>;
   prs: FakePr[];
   issues: FakeIssue[];
+  milestones?: FakeMilestone[];
   labels?: string[];
   /** Every call's argv, for assertions. */
   calls?: string[];
@@ -401,6 +411,8 @@ function gh(s: FakeForgeState, argv: string[]): string {
   if (a === "api") {
     const m = /pulls\/(\d+)\/comments$/.exec(b ?? "");
     if (m) return JSON.stringify(findPr(s, m[1]).lineComments);
+    const path = argv.slice(1).find((x) => x.startsWith("repos/"));
+    if (path?.startsWith("repos/{owner}/{repo}/milestones")) return ghMilestones(s, argv, path);
     fail(`fake gh api: unsupported path ${b}`, 2);
   }
   if (a === "label" && b === "create") {
@@ -410,6 +422,48 @@ function gh(s: FakeForgeState, argv: string[]): string {
   }
   if (a === "issue") return ghIssue(s, argv);
   return fail(`fake gh: unsupported command: ${argv.slice(0, 3).join(" ")}`, 2);
+}
+
+/** `gh api` on repos/{owner}/{repo}/milestones[/<n>]: list, POST, PATCH with -f and -F name=@file. */
+function ghMilestones(s: FakeForgeState, argv: string[], path: string): string {
+  s.milestones ??= [];
+  const method = argsOf(argv).opt("-X", "--method") ?? "GET";
+  const fields: Record<string, string> = {};
+  argv.forEach((x, i) => {
+    if (x !== "-f" && x !== "-F") return;
+    const [k, ...rest] = argv[i + 1]!.split("=");
+    const v = rest.join("=");
+    fields[k!] = x === "-F" && v.startsWith("@") ? readFileSync(v.slice(1), "utf8") : v;
+  });
+  const json = (m: FakeMilestone) => ({ ...m, html_url: `${HOST}/${s.repo}/milestone/${m.number}` });
+  const n = /milestones\/(\d+)$/.exec(path)?.[1];
+  if (method === "GET" && !n) return JSON.stringify(s.milestones.map(json));
+  if (method === "POST" && !n) {
+    if (s.milestones.some((m) => m.title === fields.title))
+      fail("gh: Validation Failed (HTTP 422): already_exists", 1);
+    const m: FakeMilestone = {
+      number: s.milestones.length + 1,
+      title: fields.title ?? "",
+      description: fields.description ?? "",
+      state: fields.state === "closed" ? "closed" : "open",
+    };
+    s.milestones.push(m);
+    return JSON.stringify(json(m));
+  }
+  const m = s.milestones.find((x) => String(x.number) === n) ?? fail(`gh: Not Found (HTTP 404)`, 1);
+  if (method === "PATCH") {
+    if (fields.title !== undefined) m.title = fields.title;
+    if (fields.description !== undefined) m.description = fields.description;
+    if (fields.state === "open" || fields.state === "closed") m.state = fields.state;
+  }
+  return JSON.stringify(json(m));
+}
+
+function milestoneTitle(s: FakeForgeState, title: string | undefined): string | undefined {
+  if (title === undefined) return undefined;
+  if (!(s.milestones ?? []).some((m) => m.title === title))
+    fail(`could not add to milestone '${title}': not found`);
+  return title;
 }
 
 function ghIssue(s: FakeForgeState, argv: string[]): string {
@@ -431,6 +485,7 @@ function ghIssue(s: FakeForgeState, argv: string[]): string {
       body: read(opt("--body-file")),
       labels,
       state: "OPEN",
+      milestone: milestoneTitle(s, opt("--milestone")),
     };
     s.issues.push(issue);
     return `${url(issue.number)}\n`;
@@ -455,6 +510,7 @@ function ghIssue(s: FakeForgeState, argv: string[]): string {
     }
     const rm = all("--remove-label");
     i.labels = i.labels.filter((l) => !rm.includes(l));
+    i.milestone = milestoneTitle(s, opt("--milestone")) ?? i.milestone;
     return `${url(i.number)}\n`;
   }
   if (b === "close") return (void (find(argv[2]).state = "CLOSED"), "");

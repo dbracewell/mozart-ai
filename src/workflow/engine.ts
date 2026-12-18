@@ -17,16 +17,17 @@ import {
 } from "../git/merge.ts";
 import { commitAll, createStoryWorktree, removeWorktree, type StoryWorktree } from "../git/worktree.ts";
 import { byNaturalId } from "../ledger/ledger.ts";
-import type { Story, StoryNote } from "../ledger/schemas.ts";
+import type { Sprint, Story, StoryNote } from "../ledger/schemas.ts";
 import { createProvider } from "../git/providers/index.ts";
 import type { GitProvider } from "../git/providers/types.ts";
 import { cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
-import { IssueMirror } from "./mirror.ts";
+import { IssueMirror, latestSprintOf } from "./mirror.ts";
 import { repoMap } from "../memory/repo-map.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
 import { needsYou } from "./needs-you.ts";
+import { planPostSprint } from "./post-sprint.ts";
 import { runRetro } from "./retro.ts";
 import { TERMINAL, transition } from "./story-machine.ts";
 
@@ -92,6 +93,8 @@ export class Engine {
   private pausedUntil = new Map<string, number>();
   private rateLimitHits = new Map<string, number>();
   private storyCost = new Map<string, number>();
+  /** The sprint being run (one object, so the issue mirror and the engine write the same record). */
+  private sprint: Sprint | undefined;
   private sprintCost = 0;
   /** The forge stories merge through; undefined for a local project. */
   private readonly provider: GitProvider | undefined;
@@ -109,7 +112,15 @@ export class Engine {
     this.provider = createProvider(rt.ledger.repo, rt.project);
     this.mirror =
       this.provider && rt.project.git.mirror_issues
-        ? new IssueMirror(rt.ledger, this.provider, (s) => this.save(s), this.log)
+        ? new IssueMirror(rt.ledger, this.provider, {
+            save: (s) => this.save(s),
+            log: this.log,
+            milestones: rt.project.git.mirror_milestones,
+            // A story outside the running sprint (a dependency from an earlier one) keeps its milestone.
+            sprintOf: (id) =>
+              this.sprint?.stories.includes(id) ? this.sprint : latestSprintOf(rt.ledger.sprints(), id),
+            saveSprint: (sp) => rt.ledger.writeSprint(sp),
+          })
         : undefined;
     // Earlier runs count, so a resumed engine keeps spreading work instead of starting over at agent 1.
     for (const r of rt.ledger.runs()) {
@@ -224,6 +235,7 @@ export class Engine {
     if (!gates.sprintApproved)
       return this.summary("not_ready", "The sprint is not approved: `mozart approve sprint` (G3).");
 
+    this.sprint = sprint;
     this.load(sprint.stories, sprint.waves);
     await this.recover();
     if (sprint.status === "planned") {
@@ -234,27 +246,15 @@ export class Engine {
     }
     this.ledger.appendEvent("engine.started", { data: { pid: process.pid } });
     await this.refreshRepoMap();
+    this.mirror?.syncSprint(sprint);
     for (const s of this.stories.values()) this.mirror?.sync(s);
 
-    for (;;) {
-      if (!this.stopping && !this.budgetHit) this.schedule();
-      if (this.tasks.size === 0) {
-        const wait = this.nextWake();
-        if (wait !== undefined && !this.stopping) {
-          this.log(`Rate limited: waiting ${Math.ceil(wait / 1000)}s before retrying...`);
-          await Promise.race([
-            sleep(wait),
-            new Promise((r) => this.controller.signal.addEventListener("abort", r)),
-          ]);
-          continue;
-        }
-        break;
-      }
-      await Promise.race([...this.tasks.values(), new Promise<void>((r) => (this.poke = r))]);
+    await this.drain();
+    let done = this.allFinished();
+    if (done && !this.stopping && this.addPostSprint(sprint)) {
+      await this.drain();
+      done = this.allFinished();
     }
-
-    const all = [...this.stories.values()];
-    const done = all.every((s) => TERMINAL.includes(s.status));
     if (done && !this.stopping && this.project.workflow.retro) {
       this.log(`Sprint ${sprint.id} is done: the Scrum Master is running the retro...`);
       const r = await runRetro(this.rt, this.team, sprint);
@@ -284,6 +284,8 @@ export class Engine {
       sprint.finished_at = now();
       this.ledger.writeSprint(sprint);
       this.ledger.appendEvent("sprint.done", { data: { sprint: sprint.id } });
+      this.mirror?.syncSprint(sprint);
+      await this.mirror?.flush();
     }
     this.ledger.appendEvent("engine.stopped", { data: { stopping: this.stopping, budget: this.budgetHit } });
     if (this.stopping) return this.summary("stopped", "Stopped. Run `mozart run` to continue.");
@@ -291,6 +293,62 @@ export class Engine {
     if (this.budgetHit)
       return this.summary("budget", "The sprint budget is used up (budget.per_sprint_usd).");
     return this.summary("needs_you", "Nothing more can run without you.");
+  }
+
+  /** Schedules work until nothing more can run (all finished, waiting on the human, budget, stop). */
+  private async drain(): Promise<void> {
+    for (;;) {
+      if (!this.stopping && !this.budgetHit) this.schedule();
+      if (this.tasks.size === 0) {
+        const wait = this.nextWake();
+        if (wait !== undefined && !this.stopping) {
+          this.log(`Rate limited: waiting ${Math.ceil(wait / 1000)}s before retrying...`);
+          await Promise.race([
+            sleep(wait),
+            new Promise((r) => this.controller.signal.addEventListener("abort", r)),
+          ]);
+          continue;
+        }
+        break;
+      }
+      await Promise.race([...this.tasks.values(), new Promise<void>((r) => (this.poke = r))]);
+    }
+  }
+
+  private allFinished(): boolean {
+    return this.all().every((s) => TERMINAL.includes(s.status));
+  }
+
+  /**
+   * Once per sprint, when its stories are finished: turns workflow.post_sprint into stories of the
+   * sprint (src/workflow/post-sprint.ts). True if it added any.
+   */
+  private addPostSprint(sprint: Sprint): boolean {
+    if (sprint.post_sprint || !this.project.workflow.post_sprint.length) return false;
+    const plan = planPostSprint(this.ledger, this.project, this.team, sprint, this.all());
+    for (const w of plan.warnings) this.log(`Post-sprint: ${w}`);
+    const ids = plan.stories.map((s) => s.id);
+    sprint.post_sprint = ids;
+    if (ids.length) {
+      for (const s of plan.stories) {
+        this.ledger.writeStory(s);
+        this.stories.set(s.id, s);
+        this.order.push(s.id);
+        this.mirror?.sync(s);
+      }
+      sprint.stories.push(...ids);
+      sprint.waves.push(ids);
+      sprint.points += plan.stories.reduce((n, s) => n + s.estimate, 0);
+    }
+    this.ledger.writeSprint(sprint);
+    this.ledger.appendEvent("sprint.post_sprint", {
+      data: { sprint: sprint.id, stories: ids, warnings: plan.warnings },
+    });
+    if (ids.length)
+      this.log(
+        `Sprint ${sprint.id}'s stories are finished: post-sprint task(s) ${plan.stories.map((s) => `${s.id} (${s.title}, ${s.roles[0]})`).join(", ")}.`,
+      );
+    return ids.length > 0;
   }
 
   // ---- state ----
@@ -848,8 +906,10 @@ export class Engine {
 
     await commitAll(wt.path, `${s.id}: ${s.title}`);
     const ahead = await git(wt.path, ["rev-list", "--count", `${this.base(s)}..HEAD`]);
-    if (Number(ahead.trim()) === 0)
+    if (Number(ahead.trim()) === 0) {
+      if (s.post_sprint) return this.finishUnchanged(s, wt, ar.summary);
       return this.fail(s, res, "implement", "the engineer reported done but committed no changes");
+    }
     const testError = await this.runTests(wt.path);
     if (testError) {
       this.note(s, "test_failure", testError);
@@ -861,6 +921,15 @@ export class Engine {
       .filter(Boolean);
     this.to(s, "in_review", ar.summary.slice(0, 200));
     this.evaluateReviews(s);
+  }
+
+  /** A post-sprint task that found nothing to change: done, with nothing to review or merge. */
+  private async finishUnchanged(s: Story, wt: StoryWorktree, summary: string): Promise<void> {
+    s.summary = summary;
+    s.files_changed = [];
+    await this.gitLock.run(() => removeWorktree(this.ledger.repo, wt, { deleteBranch: true }));
+    s.worktree = undefined;
+    this.to(s, "done", `nothing to change: ${summary.slice(0, 160)}`);
   }
 
   /** A failed attempt: retry while attempts remain, else escalate. */

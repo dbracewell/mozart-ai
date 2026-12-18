@@ -13,6 +13,7 @@ import { buildState } from "../../src/server/state.ts";
 import { loadProjectConfig } from "../../src/config/project.ts";
 import { Engine } from "../../src/workflow/engine.ts";
 import { cancelStory } from "../../src/workflow/human.ts";
+import { mirrorPlan } from "../../src/workflow/mirror.ts";
 import { promoteItem } from "../../src/workflow/needs-you.ts";
 import { sprintProject, type FakeProject } from "../helpers/project.ts";
 import { RESULT_DONE } from "../helpers/tmp.ts";
@@ -382,6 +383,67 @@ describe.each(["github", "gitlab", "gitea"] as const)("issue mirroring (fake %s)
     expect(s.issue).toMatchObject({ status: "done" });
     expect(p.ledger.events().filter((x) => x.type === "issue.created")).toHaveLength(2);
     expect(p.ledger.events().some((x) => x.type === "mirror.error")).toBe(false);
+  });
+});
+
+describe("milestones (fake GitHub)", () => {
+  const MIRROR = { git: { mirror_issues: true, promote_pr: false } };
+
+  it("puts the sprint's issues in its milestone at plan time, and closes both when the sprint ends", async () => {
+    const p = await sprintProject(
+      { turns: [eng("S-001"), eng("S-002")] },
+      [{ id: "S-001" }, { id: "S-002" }],
+      { ...OPTS, forge: {}, project: MIRROR },
+    );
+    const lines: string[] = [];
+    await mirrorPlan(p.ledger, p.project, (l) => lines.push(l));
+    expect(lines).toEqual([]);
+    let st = p.forge!.state();
+    expect(st.milestones).toMatchObject([{ number: 1, title: "sprint-01", state: "open" }]);
+    expect(st.milestones![0]!.description).toMatch(/2 stories/);
+    expect(st.issues.map((i) => [i.title, i.state, i.milestone])).toEqual([
+      ["S-001: Story S-001", "OPEN", "sprint-01"],
+      ["S-002: Story S-002", "OPEN", "sprint-01"],
+    ]);
+    expect(p.ledger.currentSprint()!.milestone).toMatchObject({ number: 1, state: "open" });
+    expect(p.ledger.readStory("S-001").issue).toMatchObject({ status: "ready", sprint: "sprint-01" });
+
+    expect((await engine(p).e.run()).status).toBe("done");
+    st = p.forge!.state();
+    expect(st.milestones).toMatchObject([{ number: 1, title: "sprint-01", state: "closed" }]);
+    expect(st.issues.every((i) => i.state === "CLOSED" && i.milestone === "sprint-01")).toBe(true);
+    expect(p.ledger.currentSprint()).toMatchObject({ status: "done", milestone: { state: "closed" } });
+    expect(p.ledger.events().filter((x) => x.type === "milestone.created")).toHaveLength(1);
+    expect(p.ledger.events().some((x) => x.type === "mirror.error")).toBe(false);
+  });
+
+  it("moves a carried-over story's issue to the next sprint's milestone and closes the old one", async () => {
+    const p = await sprintProject({ turns: [] }, [{ id: "S-001" }], { ...OPTS, forge: {}, project: MIRROR });
+    await mirrorPlan(p.ledger, p.project, () => {});
+    const sp = p.ledger.currentSprint()!;
+    p.ledger.writeSprint({ ...sp, status: "started", started_at: new Date().toISOString() });
+    const { planSprint } = await import("../../src/workflow/backlog.ts");
+    expect(planSprint(p.ledger, p.project)).toMatchObject({ id: "sprint-02", carried_over: ["S-001"] });
+    await mirrorPlan(p.ledger, p.project, () => {});
+    const st = p.forge!.state();
+    expect(st.milestones!.map((m) => [m.title, m.state])).toEqual([
+      ["sprint-01", "closed"],
+      ["sprint-02", "open"],
+    ]);
+    expect(st.issues.map((i) => [i.title, i.milestone])).toEqual([["S-001: Story S-001", "sprint-02"]]);
+    expect(st.milestones![1]!.description).toMatch(/Carried over from the previous sprint: S-001/);
+  });
+
+  it("can be turned off, leaving issues without milestones", async () => {
+    const p = await sprintProject({ turns: [] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: {},
+      project: { git: { ...MIRROR.git, mirror_milestones: false } },
+    });
+    await mirrorPlan(p.ledger, p.project, () => {});
+    const st = p.forge!.state();
+    expect(st.milestones ?? []).toEqual([]);
+    expect(st.issues.map((i) => i.milestone)).toEqual([undefined]);
   });
 });
 

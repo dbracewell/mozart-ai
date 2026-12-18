@@ -76,6 +76,21 @@ export interface IssueInput {
   bodyFile: string;
   labels: string[];
   closed?: boolean;
+  /** The milestone's title; unset leaves the issue's milestone as it is. */
+  milestone?: string;
+}
+
+/** A milestone (GitHub): Mozart keeps one per sprint. */
+export interface MilestoneInput {
+  title: string;
+  bodyFile: string;
+  closed: boolean;
+}
+
+export interface Milestone {
+  number: number;
+  url: string;
+  state: "open" | "closed";
 }
 
 export interface GitProvider {
@@ -100,6 +115,10 @@ export interface GitProvider {
   close(n: number): Promise<void>;
   createIssue?(o: IssueInput): Promise<{ number: number; url: string }>;
   updateIssue?(n: number, o: IssueInput): Promise<void>;
+  /** The milestone with this title, open or closed (a crash may have left one without a ledger record). */
+  findMilestone?(title: string): Promise<Milestone | undefined>;
+  createMilestone?(o: MilestoneInput): Promise<Milestone>;
+  updateMilestone?(n: number, o: MilestoneInput): Promise<void>;
 }
 
 export class ForgeError extends Error {

@@ -9,7 +9,17 @@ import type { z } from "zod";
 import { atomicWrite } from "../ledger/ledger.ts";
 import { parseProjectConfig, ProjectConfigSchema, projectConfigPath, type ProjectConfig } from "./project.ts";
 
-export type SettingKind = "boolean" | "integer" | "number" | "string" | "enum" | "list" | "map" | "fixed";
+export type SettingKind =
+  | "boolean"
+  | "integer"
+  | "number"
+  | "string"
+  | "enum"
+  | "list"
+  | "map"
+  /** A list of objects (workflow.post_sprint), set as JSON and checked by the schema. */
+  | "json"
+  | "fixed";
 
 export interface Setting {
   key: string;
@@ -45,6 +55,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "git.draft_prs": "Open story PRs as drafts.",
   "git.promote_pr": "At sprint end, open a PR from the integration branch to main for you to merge.",
   "git.mirror_issues": "Keep one forge issue per story, updated as its status changes.",
+  "git.mirror_milestones":
+    "With mirror_issues: a milestone per sprint holding its stories' issues, closed when the sprint ends (GitHub).",
   "git.poll_seconds": "First poll interval for a PR's status (doubles up to 60 s).",
   "commands.setup": 'Run once in each fresh story worktree, e.g. "npm install".',
   "commands.test": "The test command; a story merges only when it passes.",
@@ -64,6 +76,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "workflow.max_backlog_repairs": "Repair rounds for an invalid backlog before `mozart plan` gives up.",
   "workflow.test_timeout_minutes": "Stop the test command after this long.",
   "workflow.retro": "Run the Scrum Master's retro at sprint end.",
+  "workflow.post_sprint":
+    'Tasks for an agent once every story of a sprint is finished, e.g. [{"role":"tech_writer","title":"Update the docs","task":"Make the README and docs/ match what this sprint changed."}]. Each runs and merges as a story.',
   "budget.enforce":
     "false: never stop for a budget (e.g. on subscriptions, where the reported cost is not money spent). Costs are still recorded.",
   "budget.per_run_usd": "The most one agent run may cost.",
@@ -103,6 +117,7 @@ const RELEVANT: Record<string, (c: ProjectConfig) => boolean> = {
   "git.draft_prs": (c) => c.git.provider !== "local",
   "git.promote_pr": (c) => c.git.provider !== "local",
   "git.mirror_issues": (c) => c.git.provider !== "local",
+  "git.mirror_milestones": (c) => c.git.provider === "github" && c.git.mirror_issues,
   "git.poll_seconds": (c) => c.git.provider !== "local",
   "execution.image": (c) => c.execution.isolation === "docker",
   "execution.harnesses": (c) => c.execution.isolation === "docker",
@@ -152,6 +167,7 @@ function leaf(s: z.ZodType): Pick<Setting, "kind" | "choices"> {
       return { kind: "fixed", choices: (d.values ?? []).map(String) };
     case "array": {
       const el = unwrap(d.element!).schema;
+      if (defOf(el).type === "object") return { kind: "json" };
       return defOf(el).type === "enum"
         ? { kind: "list", choices: (el as unknown as { options: string[] }).options }
         : { kind: "list" };
@@ -255,6 +271,15 @@ export function parseSettingValue(s: Setting, raw: string): unknown {
       if (wrong.length) return bad(`${wrong.join(", ")}: not among ${s.choices!.join(", ")}`);
       return list;
     }
+    case "json": {
+      try {
+        const items = JSON.parse(v) as unknown;
+        if (!Array.isArray(items)) return bad(`"${raw}" is not a JSON list`);
+        return items;
+      } catch {
+        return bad(`"${raw}" is not JSON (a list of objects)`);
+      }
+    }
     case "map": {
       if (v.startsWith("{")) {
         try {
@@ -284,7 +309,10 @@ export function parseSettingValue(s: Setting, raw: string): unknown {
 export function formatSettingValue(v: unknown): string {
   if (v === undefined) return "(not set)";
   if (v === "") return '""';
-  if (Array.isArray(v)) return v.length ? v.join(", ") : "(none)";
+  if (Array.isArray(v))
+    return v.length
+      ? v.map((x) => (x && typeof x === "object" ? JSON.stringify(x) : String(x))).join(", ")
+      : "(none)";
   if (v && typeof v === "object")
     return (
       Object.entries(v)
@@ -306,6 +334,8 @@ export function describeChoices(s: Setting): string {
       return s.choices ? `list of ${s.choices.join(", ")}` : "list, comma-separated";
     case "map":
       return "name=number, ...";
+    case "json":
+      return "JSON list of objects";
     default:
       return s.kind;
   }

@@ -78,6 +78,16 @@ For a story marked `needs: [tester, security, reviewer]` Mozart spawns those rev
 - Conflicts: attempt automatic rebase; if it fails, an engineer run resolves conflicts in a fresh worktree.
 - After merge: dependents become `ready`; worktree removed.
 
+## Post-sprint tasks
+
+`workflow.post_sprint` in project.yaml lists tasks for an agent to do once every story of a sprint is finished: bring the documentation up to date with what merged, refresh a changelog, tidy the examples. When the sprint's stories are all `done` or `cancelled`, the engine (`src/workflow/post-sprint.ts`) turns each task into a story of the sprint, once (the sprint's `post_sprint` records the ids, and a `sprint.post_sprint` event the warnings):
+
+- `roles: [<role>]`, which must be a role on the team that can implement (its profile extends engineer); a task for a role with no agents, or one that cannot implement, is skipped with a warning. `needs` are its reviews, as in a story.
+- The description is the task, followed by the merged stories of the sprint with their summaries and changed files. The story's `post_sprint` field names the sprint. Estimate 1; its points are added to the sprint's.
+- Nothing is created when the sprint merged nothing, except for tasks with `always: true`.
+
+The stories then run like any other: a worktree from integration (which holds the whole sprint), the implement run, the reviews, the merge queue (or a PR). A post-sprint story whose agent reports `done` without changing anything goes from `in_progress` straight to `done`, with no review or merge. The retro, the promote PR and `sprint.done` wait until the post-sprint stories are finished; one that escalates holds the sprint open like any other story.
+
 ## Phase 6 - Report and Retro
 
 - PM produces a status report at sprint end, at milestones, on request, or on escalation. It covers progress vs. plan, demos/what changed, risks, decisions needed, cost.
@@ -96,6 +106,8 @@ draft ──► ready ──► in_progress ──► in_review ──► verifi
             │                          (else) ──► escalated ──► (human) ──► ready | cancelled
             └──────────── changes_requested ◄──┘
 ```
+
+A post-sprint task that changes nothing goes from `in_progress` straight to `done`.
 
 ## Escalation ladder
 

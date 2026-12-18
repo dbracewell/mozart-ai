@@ -20,6 +20,7 @@ import { Engine } from "../workflow/engine.ts";
 import { approve, GateError, type GateName } from "../workflow/gates.ts";
 import { allowStory, answerStory, cancelStory, HumanCommandError, retryStory } from "../workflow/human.ts";
 import { planProject } from "../workflow/planning.ts";
+import { mirrorPlan } from "../workflow/mirror.ts";
 import type { Runtime } from "../workflow/runner.ts";
 import {
   buildState,
@@ -332,6 +333,10 @@ export class Serve {
         return `Planning failed: ${message}`;
       };
       void planProject(this.rt, this.team, { next: b.next === true, log: (l) => this.log(l) })
+        .then(async (res) => {
+          if (res.status !== "failed") await mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+          return res;
+        })
         .then(
           (res) =>
             [

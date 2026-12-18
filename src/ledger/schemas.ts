@@ -124,11 +124,21 @@ export const StorySchema = z.object({
   merged_sha: z.string().optional(),
   /** The A/B experiment arm this story was assigned to (team.yaml `experiments`). */
   experiment: z.object({ id: z.string(), arm: z.string() }).optional(),
+  /** A post-sprint task (workflow.post_sprint): the sprint whose end created it. */
+  post_sprint: z.string().optional(),
   /** Stacked mode: the unmerged dependency this story's branch started from, and that branch's tip then. */
   stacked_on: z.object({ story: z.string(), sha: z.string() }).optional(),
   pr: StoryPrSchema.optional(),
   /** Its mirrored issue on the forge (git.mirror_issues), and the status last written to it. */
-  issue: z.object({ number: z.number().int().positive(), url: z.string(), status: z.string() }).optional(),
+  issue: z
+    .object({
+      number: z.number().int().positive(),
+      url: z.string(),
+      status: z.string(),
+      /** The sprint whose milestone the issue was last put in. */
+      sprint: z.string().optional(),
+    })
+    .optional(),
   history: z
     .array(z.object({ ...Timestamped, from: z.string(), to: z.string(), reason: z.string().optional() }))
     .default([]),
@@ -154,6 +164,12 @@ export const SprintSchema = z.object({
   finished_at: z.string().optional(),
   /** Unfinished stories from the previous sprint that this one took over. */
   carried_over: z.array(z.string()).default([]),
+  /** The stories made from workflow.post_sprint once the sprint's own stories were finished (set once). */
+  post_sprint: z.array(StoryIdSchema).optional(),
+  /** Its milestone on the forge (git.mirror_milestones), and the state last written to it. */
+  milestone: z
+    .object({ number: z.number().int().positive(), url: z.string(), state: z.enum(["open", "closed"]) })
+    .optional(),
   /** The integration → main PR opened at sprint end, for the human to merge on the forge. */
   promote: z
     .object({

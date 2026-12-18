@@ -269,6 +269,18 @@ mozart report --no-agent  # numbers only
 
 Nothing the retro proposes reaches an agent until you accept it.
 
+**Give an agent a task for the end of every sprint**, such as checking that the docs match what was built. List it under `workflow.post_sprint` in `.mozart/project.yaml`:
+
+```yaml
+workflow:
+  post_sprint:
+    - role: tech_writer
+      title: Update the documentation
+      task: Make the README and docs/ match what this sprint changed.
+```
+
+The role must be on the team and able to implement (turn on `tech_writer` with `tech_writer: { count: 1 }` in `team.yaml`, or use `engineer`). Once every story of the sprint is finished, each task becomes a story of that sprint, told what the sprint merged. It is reviewed (add `needs`, as in a story) and merged like any other story, and the retro waits for it. If the agent finds nothing to change, the task just ends. Set `always: true` to run a task even when the sprint merged nothing. From the command line: `mozart config workflow.post_sprint '[{"role":"tech_writer","title":"Update the docs","task":"..."}]'`.
+
 ## 9. The next sprint
 
 Unfinished stories carry over, and review findings become follow-ups (`mozart follow-ups`).
@@ -332,6 +344,9 @@ A CI failure goes back to the engineer like a failed test.
 | `require_ci: true` | never merge without passing checks |
 | `require_human_pr_review: true` | wait for your approval on each PR |
 | `mirror_issues: true` | keep an issue per story, updated with its status |
+| `mirror_milestones` | with `mirror_issues` on GitHub (default `true`): a milestone per sprint |
+
+**Track the sprint on GitHub:** with `mirror_issues: true`, `mozart plan` creates an issue for each story in the sprint and a milestone named after the sprint (`sprint-01`) that holds them. Each issue's `status:` label and body follow the story, and it closes when the story is done or cancelled. The milestone closes when the sprint ends, and a story carried over moves to the next sprint's milestone. This goes one way: Mozart's ledger stays the source of truth, and edits you make on GitHub are not read back. GitLab and Gitea get the issues but not the milestones yet.
 
 **The promote PR:** at the end of a sprint, Mozart opens it. Merge it yourself on the forge, then click **I've merged it** under Needs you on the dashboard.
 

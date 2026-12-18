@@ -72,6 +72,23 @@ describe("project settings", () => {
     expect(() => parseSettingValue(findSetting("budget.on_exceeded"), "stop")).toThrow(/always/);
   });
 
+  it("set a list of objects (workflow.post_sprint) as JSON, checked by the schema", () => {
+    const s = findSetting("workflow.post_sprint");
+    expect(s).toMatchObject({ kind: "json", default: [] });
+    const task = { role: "tech_writer", title: "Docs", task: "Update the docs." };
+    expect(parseSettingValue(s, JSON.stringify([task]))).toEqual([task]);
+    expect(() => parseSettingValue(s, "tech_writer")).toThrow(/not JSON/);
+    const repo = project();
+    const cfg = writeSettings(repo, [{ key: "workflow.post_sprint", value: [task] }]);
+    expect(cfg.workflow.post_sprint).toEqual([
+      { ...task, needs: [], areas: [], acceptance_criteria: [], always: false },
+    ]);
+    expect(renderSettings(cfg)).toMatch(/post_sprint.*"role":"tech_writer"/);
+    expect(() => writeSettings(repo, [{ key: "workflow.post_sprint", value: [{ role: "x" }] }])).toThrow(
+      ConfigError,
+    );
+  });
+
   it("are written keeping the file's comments, and validated first", () => {
     const repo = project();
     writeSettings(repo, [

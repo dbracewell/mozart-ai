@@ -21,6 +21,7 @@ git:
   draft_prs: false
   promote_pr: true               # at sprint end, open integration -> main for the human to merge
   mirror_issues: false           # one-way: an issue per story, updated with its status
+  mirror_milestones: true        # with mirror_issues (GitHub): a milestone per sprint holding its issues
   poll_seconds: 10               # first PR status poll; doubles up to 60 s
 
 workflow:
@@ -33,6 +34,17 @@ workflow:
   max_retries: 2
   max_review_cycles: 2
   test_command: npm test
+  # Tasks run once every story of a sprint is finished, before the retro. Each becomes a story for
+  # its role (one that can implement: tech_writer, engineer, devops...), is told what the sprint
+  # merged, and is reviewed and merged like any other. One that finds nothing to change just ends.
+  post_sprint:
+    - role: tech_writer          # turn the role on in team.yaml: tech_writer: { count: 1 }
+      title: Update the documentation
+      task: Make the README and docs/ match what this sprint changed.
+      needs: []                  # reviews, as in a story: tester, security, code_reviewer
+      # areas: [docs/, README.md]
+      # acceptance_criteria: [...]
+      # always: false            # true: run it even when the sprint merged nothing
 
 budget:
   enforce: true          # false: no budget stops at all (e.g. on subscriptions); costs are still recorded

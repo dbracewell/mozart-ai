@@ -8,11 +8,21 @@ import type { Story, StoryStatus } from "../ledger/schemas.ts";
  * - `conflict` is resolved in place by an engineer run and goes back to `verified` for a new merge
  *   attempt (or to `escalated`).
  * - An interrupted run puts the story back where it was (`in_progress` → `ready` or `changes_requested`).
+ * - A post-sprint task that found nothing to change goes from `in_progress` straight to `done`.
  */
 export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   draft: ["ready", "cancelled"],
   ready: ["in_progress", "escalated", "cancelled"],
-  in_progress: ["in_review", "failed", "blocked", "ready", "changes_requested", "escalated", "cancelled"],
+  in_progress: [
+    "in_review",
+    "failed",
+    "blocked",
+    "ready",
+    "changes_requested",
+    "escalated",
+    "cancelled",
+    "done",
+  ],
   blocked: ["ready", "escalated", "cancelled"],
   failed: ["ready", "changes_requested", "escalated", "cancelled"],
   escalated: ["ready", "cancelled"],

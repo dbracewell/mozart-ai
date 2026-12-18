@@ -49,7 +49,10 @@ interface GitProvider {
   comment(n, bodyFile): Promise<void>;
   merge(n, method: "merge" | "squash" | "rebase"): Promise<void>;
   createIssue?(o): Promise<{ number; url }>;     // issue mirroring
-  updateIssue?(n, o): Promise<void>;
+  updateIssue?(n, o): Promise<void>;           // o.milestone: the milestone's title
+  findMilestone?(title): Promise<Milestone | undefined>;   // milestones (GitHub only so far)
+  createMilestone?(o): Promise<Milestone>;
+  updateMilestone?(n, o): Promise<void>;
 }
 ```
 
@@ -92,4 +95,6 @@ Notes:
 
 ## Backlog mirroring (built, `git.mirror_issues`)
 
-One issue per story, created when the engine first sees the story and updated after each status change. Labels are `mozart`, `status:<status>` and the epic. The issue closes when the story is done or cancelled. Updates run one at a time after the transition that caused them. A failure is logged as `mirror.error` without stopping the sprint. One-way: the ledger stays authoritative, and edits on the forge are not read back.
+One issue per story, created when the story is planned into a sprint (after `mozart plan`, from the CLI or the dashboard; `mirrorPlan` in `src/workflow/mirror.ts`) or when the engine first sees it, and updated after each status change. Labels are `mozart`, `status:<status>` and the epic. The issue closes when the story is done or cancelled. Updates run one at a time after the transition that caused them. A failure is logged as `mirror.error` without stopping the sprint. One-way: the ledger stays authoritative, and edits on the forge are not read back.
+
+**Milestones** (`git.mirror_milestones`, default on with `mirror_issues`; GitHub only): each sprint is a milestone titled with its id (`sprint-01`), created with the sprint's first mirroring and described from the ledger (stories, points, carry-over, dates). Each story's issue is put in the milestone of the latest sprint that lists it, so a carried-over story's issue moves to the next sprint's milestone. A milestone closes when its sprint is done (at the end of `mozart run`, or when `mozart plan --next` closes an unfinished sprint). The sprint records the milestone (`sprint.milestone`) and a story's issue records the sprint it was put in (`issue.sprint`). A milestone missing from the ledger is looked up by title before one is created, so a crash does not create a duplicate. `gh` has no milestone command: the provider calls the REST API through `gh api` (`repos/{owner}/{repo}/milestones`), with the description read from a file (`-F description=@file`), and sets an issue's milestone with `gh issue create|edit --milestone <title>`. On a forge whose provider has no milestone methods (GitLab and Gitea so far), Mozart logs that once and mirrors the issues without milestones.
