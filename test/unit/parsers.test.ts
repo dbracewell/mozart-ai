@@ -2,7 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { AGY_NO_SHELL_NOTE, AgyStreamParser, agyArgs } from "../../src/harness/agy.ts";
+import {
+  AGY_NO_SHELL_NOTE,
+  AGY_READ_NOTE,
+  AgyStreamParser,
+  agyArgs,
+  refusedReadsOnly,
+} from "../../src/harness/agy.ts";
 import { ClaudeStreamParser, apiKeyOverrideNotes, claudeArgs } from "../../src/harness/claude-code.ts";
 import { CODEX_GIT_NOTE, CodexStreamParser, codexArgs } from "../../src/harness/codex.ts";
 import {
@@ -153,11 +159,18 @@ describe("argument mapping", () => {
   });
   it("agy folds the system prompt into the prompt and resumes by conversation", () => {
     const a = agyArgs({ ...base, systemPrompt: "SYS", permissions: PROFILES.planner, resumeSessionId: "c1" });
-    expect(a[1]).toBe(`SYS\n\n${AGY_NO_SHELL_NOTE}\n\n---\n\np`);
+    expect(a[1]).toBe(`SYS\n\n${AGY_NO_SHELL_NOTE}\n\n${AGY_READ_NOTE}\n\n---\n\np`);
     expect(agyArgs({ ...base, systemPrompt: "SYS", permissions: PROFILES.engineer })[1]).toBe(
-      "SYS\n\n---\n\np",
+      `SYS\n\n${AGY_READ_NOTE}\n\n---\n\np`,
     );
     expect(a).toEqual(expect.arrayContaining(["--conversation", "c1"]));
+  });
+  it("tells refused reads apart from refused commands", () => {
+    expect(refusedReadsOnly("denied_actions: read_file:ReadFile")).toBe(true);
+    expect(refusedReadsOnly("denied_actions: read_file:ReadFile, read_file:ReadFile")).toBe(true);
+    expect(refusedReadsOnly("denied_actions: read_file:ReadFile, command:Bash")).toBe(false);
+    expect(refusedReadsOnly("denied_actions: command:Bash")).toBe(false);
+    expect(refusedReadsOnly(undefined)).toBe(false);
   });
 });
 

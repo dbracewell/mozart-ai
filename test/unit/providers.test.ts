@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GitHubProvider, parseGhPr, versionWarning, GH_TESTED } from "../../src/git/providers/github.ts";
-import { redact, type Exec } from "../../src/git/providers/types.ts";
+import { ForgeError, isTransientForgeError, redact, type Exec } from "../../src/git/providers/types.ts";
 
 /** An Exec that records calls and answers from a table keyed by the first argv words. */
 function recorder(answers: Record<string, string | { code: number; stdout?: string; stderr?: string }>) {
@@ -279,6 +279,26 @@ describe("Gitea provider", () => {
   });
 });
 
+describe("ciFailedComment", () => {
+  it("names the failing checks and who fixes them", async () => {
+    const { ciFailedComment } = await import("../../src/workflow/cloud-merge.ts");
+    const checks = [
+      { name: "test", state: "failure", url: "https://ci/1" },
+      { name: "lint", state: "failure" },
+      { name: "build", state: "success" },
+    ];
+    const story = { id: "S-001", title: "Login" };
+    const fixing = ciFailedComment({ story, checks, failures: 1, maxFailures: 3, escalated: false });
+    expect(fixing).toContain("failure 1 of at most 3");
+    expect(fixing).toContain("- [test](https://ci/1)\n- lint\n\n");
+    expect(fixing).not.toContain("build");
+    expect(fixing).toContain("sent the failing log back to the engineer");
+    const human = ciFailedComment({ story, checks: [], failures: 3, maxFailures: 3, escalated: true });
+    expect(human).toContain("(the forge named no failing check)");
+    expect(human).toContain("**Needs a human.**");
+  });
+});
+
 describe("focusLog", () => {
   it("keeps the failing test and its error from a gh --log-failed log, not the passing tests", async () => {
     const { focusLog } = await import("../../src/workflow/cloud-merge.ts");
@@ -300,5 +320,28 @@ describe("focusLog", () => {
     const out = focusLog(log, 100);
     expect(out).toMatch(/line 499$/);
     expect(out.length).toBeLessThan(110);
+  });
+});
+
+describe("forge errors", () => {
+  const err = (stderr: string) =>
+    new ForgeError("/tmp/x/gh", ["pr", "view", "81", "--json", "state"], { code: 1, stdout: "", stderr });
+  it("names the CLI by its base name", () => {
+    expect(err("boom").message).toBe("gh pr view 81 failed (1): boom");
+  });
+  it("tells network and service failures from refusals", () => {
+    for (const t of [
+      'Post "https://api.github.com/graphql": dial tcp 140.82.114.6:443: connect: operation timed out',
+      'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+      "read: connection reset by peer",
+      "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+      "dial tcp: lookup api.github.com: no such host",
+    ])
+      expect(isTransientForgeError(err(t)), t).toBe(true);
+    for (const t of [
+      "Pull request #1 is not mergeable: the base branch policy prohibits the merge.",
+      "GraphQL: Resource not accessible by integration (mergePullRequest)",
+    ])
+      expect(isTransientForgeError(err(t)), t).toBe(false);
   });
 });

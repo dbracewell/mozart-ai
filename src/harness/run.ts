@@ -1,6 +1,7 @@
 // Runs an agent to completion with the result-block contract: one repair turn if the result block
 // is missing or invalid, then give up (docs/02-architecture.md, "Agent contract").
 import { repairPrompt } from "../result/extract.ts";
+import { AGY_REFUSED_READ_PROMPT, refusedReadsOnly } from "./agy.ts";
 import { newViolations, revertPaths, takeWriteSnapshot } from "./profiles.ts";
 import type { HarnessAdapter, HarnessEvent, RunRequest, RunResult, Usage } from "./types.ts";
 
@@ -62,23 +63,30 @@ export async function runAgent(
   return out;
 }
 
+/** Resumes after a refused read at most this often per run (agy, docs 05). */
+const MAX_READ_RESUMES = 2;
+
 async function withRepair(
   once: (r: RunRequest) => Promise<RunResult>,
   req: RunRequest,
 ): Promise<AgentRunOutcome> {
-  const first = await once(req);
-  if (first.outcome !== "completed" || first.agentResult || !first.sessionId) {
-    return { result: first, repaired: false, usage: first.usage, durationMs: first.durationMs };
-  }
-  const second = await once({
-    ...req,
-    prompt: repairPrompt(first.agentResultError ?? "missing"),
-    resumeSessionId: first.sessionId,
-  });
-  return {
-    result: second,
-    repaired: true,
-    usage: addUsage(first.usage, second.usage),
-    durationMs: first.durationMs + second.durationMs,
+  let last = await once(req);
+  let usage = last.usage;
+  let durationMs = last.durationMs;
+  let repaired = false;
+  const resume = async (prompt: string) => {
+    last = await once({ ...req, prompt, resumeSessionId: last.sessionId });
+    usage = addUsage(usage, last.usage);
+    durationMs += last.durationMs;
+    repaired = true;
   };
+  // agy ends the turn when it refuses a read (the worktree's `.git` file, a file outside the
+  // folder): the session is still good, so it goes on instead of failing the run.
+  for (let i = 0; i < MAX_READ_RESUMES && last.outcome === "failed" && last.sessionId; i++) {
+    if (!refusedReadsOnly(last.reason)) break;
+    await resume(AGY_REFUSED_READ_PROMPT);
+  }
+  if (last.outcome === "completed" && !last.agentResult && last.sessionId)
+    await resume(repairPrompt(last.agentResultError ?? "missing"));
+  return { result: last, repaired, usage, durationMs };
 }

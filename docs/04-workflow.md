@@ -107,7 +107,7 @@ draft ──► ready ──► in_progress ──► in_review ──► verifi
             └──────────── changes_requested ◄──┘
 ```
 
-A post-sprint task that changes nothing goes from `in_progress` straight to `done`.
+A post-sprint task that changes nothing goes from `in_progress` straight to `done`. A merge that fails on the forge or the network goes back to `verified` and is tried again later; a story escalated while merging (other than for failing CI) is retried from `verified`, with its reviews kept (doc 06, "Cloud mode workflow").
 
 ## Escalation ladder
 

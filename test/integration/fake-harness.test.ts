@@ -158,6 +158,40 @@ describe("runAgent repair turn", () => {
     expect(out.result.agentResultError).toBe("no fenced JSON block found");
     expect(existsSync(join(d, "scenario.json.turn"))).toBe(true);
   });
+
+  it("resumes a session whose turn ended on a refused read (agy)", async () => {
+    const d = tempDir();
+    const sc = writeScenario(d, {
+      session: "c-1",
+      turns: [
+        { steps: [], error: "denied_actions: read_file:ReadFile" },
+        { when: "last file read was refused", steps: [], final: RESULT_DONE() },
+      ],
+    });
+    const out = await runAgent(new FakeAdapter(sc), req(d));
+    expect(out.result.outcome).toBe("completed");
+    expect(out.result.agentResult?.status).toBe("done");
+    expect(out.repaired).toBe(true);
+  });
+
+  it("does not resume after a refused command, and gives up on repeated refused reads", async () => {
+    const d = tempDir();
+    const shell = writeScenario(
+      d,
+      { session: "c-2", turns: [{ steps: [], error: "denied_actions: command:Bash" }] },
+      "shell.json",
+    );
+    const reads = writeScenario(
+      d,
+      { session: "c-3", turns: [{ steps: [], error: "denied_actions: read_file:ReadFile" }] },
+      "reads.json",
+    );
+    const a = await runAgent(new FakeAdapter(shell), req(d));
+    expect(a).toMatchObject({ repaired: false, result: { outcome: "failed" } });
+    const b = await runAgent(new FakeAdapter(reads), req(d));
+    expect(b.result).toMatchObject({ outcome: "failed", reason: "denied_actions: read_file:ReadFile" });
+    expect(readFileSync(join(d, "reads.json.turn"), "utf8").trim()).toBe("3");
+  });
 });
 
 describe("M2 supervision", () => {

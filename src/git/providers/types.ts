@@ -1,5 +1,6 @@
 // Git hosting providers (docs/06-git-providers.md): what the cloud merge flow needs from a forge CLI.
 // Local projects have no provider; their merge is the local fast-forward in src/git/merge.ts.
+import { basename } from "node:path";
 import { redact } from "../../util/redact.ts";
 
 export type ProviderId = "local" | "github" | "gitlab" | "gitea";
@@ -128,7 +129,7 @@ export class ForgeError extends Error {
   readonly stderr: string;
   constructor(bin: string, argv: string[], res: ExecResult) {
     const what = redact(res.stderr.trim() || res.stdout.trim()).slice(-600);
-    super(`${bin} ${argv.slice(0, 3).join(" ")} failed (${res.code}): ${what}`);
+    super(`${basename(bin)} ${argv.slice(0, 3).join(" ")} failed (${res.code}): ${what}`);
     this.bin = bin;
     this.argv = argv;
     this.code = res.code;
@@ -137,3 +138,14 @@ export class ForgeError extends Error {
 }
 
 export { redact };
+
+/**
+ * True for a failure of the network or the forge's service rather than a refusal: worth trying
+ * again later (timeouts, refused or reset connections, TLS, DNS, HTTP 5xx and 429).
+ */
+export function isTransientForgeError(e: unknown): boolean {
+  const text = e instanceof Error ? e.message : String(e);
+  return /timed? ?out|timeout|deadline exceeded|connection (refused|reset)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|no such host|TLS handshake|unexpected EOF|\bEOF\b|network is unreachable|HTTP (5\d\d|429)|\b(50[0-4])\b.*(Server Error|Bad Gateway|Service Unavailable|Gateway Time)|rate limit|secondary rate/i.test(
+    text,
+  );
+}

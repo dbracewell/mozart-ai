@@ -20,7 +20,8 @@ import { byNaturalId } from "../ledger/ledger.ts";
 import type { Sprint, Story, StoryNote } from "../ledger/schemas.ts";
 import { createProvider } from "../git/providers/index.ts";
 import type { GitProvider } from "../git/providers/types.ts";
-import { cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
+import { ciFailedComment, cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
+import { withBodyFile } from "../git/providers/exec.ts";
 import { IssueMirror, latestSprintOf } from "./mirror.ts";
 import { repoMap } from "../memory/repo-map.ts";
 import { gateStatus } from "./gates.ts";
@@ -36,6 +37,8 @@ export interface EngineOptions {
   log?: (line: string) => void;
   /** Base delay before retrying a harness that reported a rate limit. */
   rateLimitBackoffMs?: number;
+  /** First pause before a merge that failed on a forge or network error is tried again (doubles). */
+  mergeRetryMs?: number;
 }
 
 export type EngineStatus = "done" | "needs_you" | "budget" | "stopped" | "not_ready";
@@ -56,6 +59,8 @@ type Action =
 const now = (): string => new Date().toISOString();
 /** A dependency in one of these has its work implemented and tested: stacked mode may build on it. */
 const STACKABLE: Story["status"][] = ["in_review", "verified", "merging"];
+/** Forge or network failures of one merge in a row that put the story back to `verified`, before it escalates. */
+const MERGE_ERROR_RETRIES = 4;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Did a resumed run fail because its session is gone (Claude Code: "No conversation found")? */
@@ -77,6 +82,10 @@ export class Engine {
   private readonly controller = new AbortController();
   private readonly gitLock = new Mutex();
   private readonly backoffMs: number;
+  private readonly mergeRetryMs: number;
+  /** Forge or network failures of a story's merge in a row, and when it may be tried again. */
+  private readonly mergeErrors = new Map<string, number>();
+  private readonly mergeRetryAt = new Map<string, number>();
 
   private stories = new Map<string, Story>();
   private order: string[] = [];
@@ -114,6 +123,7 @@ export class Engine {
     this.log = opts.log ?? (() => {});
     this.broker = new ContextBroker(rt.ledger, rt.project);
     this.backoffMs = opts.rateLimitBackoffMs ?? 60_000;
+    this.mergeRetryMs = opts.mergeRetryMs ?? 30_000;
     this.provider = createProvider(rt.ledger.repo, rt.project);
     this.mirror =
       this.provider && rt.project.git.mirror_issues
@@ -375,7 +385,7 @@ export class Engine {
         }
         const wait = this.nextWake();
         if (wait !== undefined && !this.stopping) {
-          this.log(`Rate limited: waiting ${Math.ceil(wait / 1000)}s before retrying...`);
+          this.log(`Waiting ${Math.ceil(wait / 1000)}s before retrying (rate limit or merge error)...`);
           await Promise.race([
             sleep(wait),
             new Promise((r) => this.controller.signal.addEventListener("abort", r)),
@@ -629,6 +639,7 @@ export class Engine {
       }
       case "verified":
         // A stacked story merges after its base, so integration gets them in dependency order.
+        if ((this.mergeRetryAt.get(s.id) ?? 0) > Date.now()) return undefined;
         return this.merging || !this.depsMerged(s) ? undefined : { kind: "merge" };
       default:
         return undefined;
@@ -810,7 +821,11 @@ export class Engine {
 
   private nextWake(): number | undefined {
     const t = Date.now();
+    const merges = [...this.mergeRetryAt]
+      .filter(([id, u]) => u > t && this.stories.get(id)?.status === "verified")
+      .map(([, u]) => u - t);
     const waits = [...this.pausedUntil.values()].filter((u) => u > t).map((u) => u - t);
+    if (merges.length) return Math.min(...merges, ...waits) + 50;
     if (!waits.length) return undefined;
     // Only worth waiting if some story could use a paused harness.
     const blocked = [...this.stories.values()].some((s) =>
@@ -1134,6 +1149,8 @@ export class Engine {
 
   /** Decides the story once every needed review of the current cycle is in. */
   private evaluateReviews(s: Story): void {
+    // Reviews run side by side: one that finishes after another escalated the story changes nothing.
+    if (s.status !== "in_review") return this.save(s);
     for (const role of s.needs) {
       if (this.reviewErrors(s, role) >= 2) {
         this.to(s, "escalated", `the ${role} review failed twice`);
@@ -1277,7 +1294,13 @@ export class Engine {
   }
 
   private async mergeThroughForge(s: Story, wt: StoryWorktree): Promise<void> {
-    const out = await cloudMerge(this.cloudContext(), s, wt);
+    let out: Awaited<ReturnType<typeof cloudMerge>>;
+    try {
+      out = await cloudMerge(this.cloudContext(), s, wt);
+      this.mergeErrors.delete(s.id);
+    } catch (e) {
+      return this.forgeError(s, wt, e as Error);
+    }
     const pr = s.pr ? `PR #${s.pr.number}` : "the PR";
     switch (out.status) {
       case "merged":
@@ -1297,6 +1320,7 @@ export class Engine {
           data: { number: s.pr?.number, url: s.pr?.url, checks: out.checks },
         });
         const n = s.pr?.ci_failures ?? 1;
+        await this.commentCiFailed(s, n, n > this.project.workflow.max_retries);
         if (n > this.project.workflow.max_retries) {
           this.to(s, "escalated", `CI failed ${n} times on ${pr}`);
           this.ledger.appendEvent("story.needs_human", {
@@ -1325,6 +1349,66 @@ export class Engine {
       case "interrupted":
         return this.to(s, "verified", `stopped while waiting on ${pr}`);
     }
+  }
+
+  /**
+   * Marks a red PR on the forge with a comment naming the failing checks and who fixes them. A
+   * comment that cannot be posted is logged: it must not change what happens to the story.
+   */
+  private async commentCiFailed(s: Story, failures: number, escalated: boolean): Promise<void> {
+    if (!this.provider || !s.pr) return;
+    const body = ciFailedComment({
+      story: s,
+      checks: s.pr.checks ?? [],
+      failures,
+      maxFailures: this.project.workflow.max_retries + 1,
+      escalated,
+    });
+    try {
+      await withBodyFile(body, (f) => this.provider!.comment(s.pr!.number, f));
+      this.ledger.appendEvent("pr.commented", {
+        story: s.id,
+        data: { number: s.pr.number, reason: "ci_failed", escalated },
+      });
+    } catch (e) {
+      this.log(`${s.id}: could not comment on PR #${s.pr.number}: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * A forge CLI or network failure while merging (`gh pr view` timing out, say) says nothing about
+   * the story's code: it goes back to `verified` and the merge is tried again after a pause, which
+   * finds its PR (merged or not) again. Only repeated failures escalate, and a retry by the human
+   * resumes at the merge (`retryStory`).
+   */
+  private async forgeError(s: Story, wt: StoryWorktree, e: Error): Promise<void> {
+    const n = (this.mergeErrors.get(s.id) ?? 0) + 1;
+    this.mergeErrors.set(s.id, n);
+    this.ledger.appendEvent("merge.error", {
+      story: s.id,
+      data: { error: e.message.slice(0, 2000), attempt: n },
+    });
+    this.log(`${s.id}: merge failed: ${e.message}`);
+    await this.gitLock.run(async () => {
+      await gitTry(wt.path, ["rebase", "--abort"]);
+      await this.resetWorktree(s);
+    });
+    if (n > MERGE_ERROR_RETRIES) {
+      this.mergeErrors.delete(s.id);
+      const reason = `the merge failed ${n} times: ${e.message.split("\n")[0]!}`;
+      this.to(s, "escalated", reason);
+      this.ledger.appendEvent("story.needs_human", {
+        story: s.id,
+        data: { reason: "escalated", detail: reason },
+      });
+      return;
+    }
+    const wait = Math.min(this.mergeRetryMs * 2 ** (n - 1), 10 * 60_000);
+    this.mergeRetryAt.set(s.id, Date.now() + wait);
+    // Other stories' runs may keep the engine busy past the pause: wake it to try the merge then.
+    setTimeout(() => this.poke(), wait + 50).unref();
+    const why = e.message.split("\n")[0]!.slice(0, 300);
+    this.to(s, "verified", `merge failed, trying again in ${Math.ceil(wait / 1000)}s: ${why}`);
   }
 
   private testsFailedOnIntegration(s: Story, output: string): void {

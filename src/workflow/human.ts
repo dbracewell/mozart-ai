@@ -81,8 +81,19 @@ export function answerStory(ledger: Ledger, id: string, answer: string): string 
 }
 
 /**
- * Escalated or blocked story back to ready with a fresh retry and review allowance. Uncommitted
- * leftovers in its worktree are discarded: the retry starts from the story's last commit.
+ * True if the story was escalated while merging for a reason that is not its code (the forge or the
+ * network failed, a PR was closed, CI timed out): its reviews still stand, so a retry merges again.
+ * Failing CI is about the code and goes back to the engineer.
+ */
+export function escalatedInMerge(s: Story): boolean {
+  const last = [...s.history].reverse().find((h) => h.to === "escalated");
+  return last?.from === "merging" && !last.reason?.startsWith("CI failed");
+}
+
+/**
+ * Escalated or blocked story back to ready with a fresh retry and review allowance, or back to
+ * verified when it was escalated while merging (`escalatedInMerge`). Uncommitted leftovers in its
+ * worktree are discarded: the retry starts from the story's last commit.
  */
 export async function retryStory(ledger: Ledger, id: string, note?: string): Promise<string> {
   const s = load(ledger, id);
@@ -94,10 +105,16 @@ export async function retryStory(ledger: Ledger, id: string, note?: string): Pro
     await gitTry(wt, ["clean", "-qfd"]);
   }
   s.attempts = [];
-  s.review_cycles = 0;
-  s.reviews = [];
   clearEscalation(s);
   if (note) s.notes.push({ at: now(), kind: "human", text: note, delivered: false });
+  const worktree = !!s.worktree && existsSync(join(ledger.repo, s.worktree));
+  if (s.status === "escalated" && worktree && escalatedInMerge(s)) {
+    transition(ledger, s, "verified", "merge retry requested by the human");
+    record(ledger, "retry", id, { note: !!note, merge: true });
+    return `${id} will be merged again. Run \`mozart run\` to continue.`;
+  }
+  s.review_cycles = 0;
+  s.reviews = [];
   transition(ledger, s, "ready", "retry requested by the human");
   record(ledger, "retry", id, { note: !!note });
   return `${id} will be retried. Run \`mozart run\` to continue.`;

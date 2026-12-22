@@ -83,6 +83,8 @@ export interface FakeForgeState {
   labels?: string[];
   /** Every call's argv, for assertions. */
   calls?: string[];
+  /** Injected failures: the next `count` calls whose "<cli> <args>" matches `match` fail with `message`. */
+  failures?: { match: string; count: number; message?: string }[];
 }
 
 const HOST = "https://forge.test";
@@ -842,14 +844,22 @@ export function fakeForgeMain(
   statePath: string,
 ): { code: number; out: string; err: string } {
   try {
-    const out = withState(statePath, (s) => {
-      (s.calls ??= []).push(`${personality} ${argv.join(" ")}`);
-      if (personality === "gh") return gh(s, argv);
-      if (personality === "glab") return glab(s, argv);
-      if (personality === "tea") return tea(s, argv);
+    const out = withState(statePath, (s): { out: string } | { injected: string } => {
+      const call = `${personality} ${argv.join(" ")}`;
+      (s.calls ??= []).push(call);
+      // Returned rather than thrown, so the spent count is saved with the state.
+      const f = s.failures?.find((x) => x.count > 0 && new RegExp(x.match).test(call));
+      if (f) {
+        f.count -= 1;
+        return { injected: f.message ?? "fake forge: injected failure" };
+      }
+      if (personality === "gh") return { out: gh(s, argv) };
+      if (personality === "glab") return { out: glab(s, argv) };
+      if (personality === "tea") return { out: tea(s, argv) };
       return fail(`fake forge: unknown personality ${personality}`, 2);
     });
-    return { code: 0, out, err: "" };
+    if ("injected" in out) return { code: 1, out: "", err: `${out.injected}\n` };
+    return { code: 0, out: out.out, err: "" };
   } catch (e) {
     if (e instanceof Exit) return { code: e.code, out: "", err: `${e.message}\n` };
     return { code: 1, out: "", err: `fake forge: ${(e as Error).message}\n` };

@@ -133,8 +133,30 @@ export function agyPermissionArgs(p: PermissionProfile): string[] {
 export const AGY_NO_SHELL_NOTE =
   "Shell commands are not available in this session and any attempt ends your turn. Use only your file viewing, listing, search and file writing tools.";
 
+/**
+ * agy refuses to read some files and a refused read ends the turn (observed with agy 1.5.x): the
+ * `.git` file of a worktree (a pointer to the main repository, outside the workspace) and files
+ * outside the folder. Every agy run is told so up front.
+ */
+export const AGY_READ_NOTE =
+  "Do not open `.git` (here it is a file pointing outside this folder) or any file outside this folder: such reads are refused and the refusal ends your turn. Use git commands, where you can run commands, to look at history and branches.";
+
+/** The prompt that resumes a session whose turn ended on a refused read. */
+export const AGY_REFUSED_READ_PROMPT =
+  "Your last file read was refused (agy cannot read `.git` or files outside this folder), which ended your turn. Do not try that read again. Continue the task from where you were and finish with the result block.";
+
+/** True if a run failed only because agy refused file reads (`denied_actions: read_file:…`). */
+export function refusedReadsOnly(reason: string | undefined): boolean {
+  const m = /^denied_actions: (.+)$/.exec(reason ?? "");
+  return !!m && m[1]!.split(", ").every((a) => a.startsWith("read_file:"));
+}
+
 export function agyArgs(req: RunRequest): string[] {
-  const parts = [req.systemPrompt, req.permissions.shell === "build_test" ? undefined : AGY_NO_SHELL_NOTE];
+  const parts = [
+    req.systemPrompt,
+    req.permissions.shell === "build_test" ? undefined : AGY_NO_SHELL_NOTE,
+    AGY_READ_NOTE,
+  ];
   const system = parts.filter(Boolean).join("\n\n");
   const prompt = system ? `${system}\n\n---\n\n${req.prompt}` : req.prompt;
   const args = ["-p", prompt, "--output-format", "stream-json", ...agyPermissionArgs(req.permissions)];

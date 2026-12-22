@@ -12,7 +12,7 @@ import { Serve } from "../../src/server/serve.ts";
 import { buildState } from "../../src/server/state.ts";
 import { loadProjectConfig } from "../../src/config/project.ts";
 import { Engine } from "../../src/workflow/engine.ts";
-import { cancelStory } from "../../src/workflow/human.ts";
+import { cancelStory, retryStory } from "../../src/workflow/human.ts";
 import { mirrorPlan } from "../../src/workflow/mirror.ts";
 import { promoteItem } from "../../src/workflow/needs-you.ts";
 import { sprintProject, type FakeProject } from "../helpers/project.ts";
@@ -115,6 +115,27 @@ describe("cloud merge (fake GitHub)", () => {
     );
     expect(p.forge!.git("show", "mozart/integration:src/ci-fix.txt")).toBe("fixed");
     expect(p.ledger.events().some((x) => x.type === "merge.ci_failed")).toBe(true);
+    // the red PR is marked on the forge
+    const comments = p.forge!.state().prs[0]!.comments;
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain("**Checks failed** on S-001");
+    expect(comments[0]).toContain("sent the failing log back to the engineer");
+    expect(p.ledger.events().filter((x) => x.type === "pr.commented")).toHaveLength(1);
+  });
+
+  it("comments that a human is needed when CI keeps failing", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["failure"], log: "FAIL always" }] },
+      project: { workflow: { max_retries: 0 }, git: { promote_pr: false } },
+    });
+    const { e } = engine(p);
+    expect((await e.run()).status).toBe("needs_you");
+    expect(p.ledger.readStory("S-001").status).toBe("escalated");
+    const comments = p.forge!.state().prs[0]!.comments;
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain("**Needs a human.**");
+    expect(comments[0]).toContain('mozart retry S-001 "<note>"');
   });
 
   it("waits for a human approval on the forge when required", async () => {
@@ -284,6 +305,61 @@ describe("cloud merge (fake GitHub)", () => {
     expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(
       p.forge!.git("rev-parse", "mozart/integration"),
     );
+  });
+
+  const TIMEOUT = 'Post "https://api.github.com/graphql": dial tcp: connect: operation timed out';
+  const implementRuns = (p: FakeProject) => p.ledger.runs().filter((r) => r.kind === "implement").length;
+
+  it("tries the merge again after a forge error, finding a PR merged in the meantime, without new runs", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"], pendingPolls: 100_000 }] },
+      project: { git: { promote_pr: false } },
+    });
+    const e = new Engine(p.rt, p.team, { log: () => {}, mergeRetryMs: 20 });
+    const done = e.run();
+    await until(() => p.ledger.readStory("S-001").pr?.waiting === "ci");
+    // The PR is merged, and then the forge stops answering for a moment.
+    p.forge!.update((st) => {
+      for (const r of Object.values(st.prs[0]!.runs)) r.pollsLeft = 0;
+      st.failures = [{ match: "^gh pr view", count: 1, message: TIMEOUT }];
+    });
+    p.forge!.run("pr", "merge", "1", "--squash");
+    e.checkPrs();
+    expect((await done).status).toBe("done");
+    const s = p.ledger.readStory("S-001");
+    expect(s.history.map((h) => h.to)).toEqual(
+      expect.arrayContaining(["merging", "verified", "merging", "merged", "done"]),
+    );
+    expect(s.history.find((h) => h.from === "merging" && h.to === "verified")!.reason).toMatch(/timed out/);
+    expect(s.history.some((h) => h.to === "escalated" || h.to === "conflict")).toBe(false);
+    expect(implementRuns(p)).toBe(1);
+    expect(git(p.repo, "rev-parse", "mozart/integration")).toBe(
+      p.forge!.git("rev-parse", "mozart/integration"),
+    );
+  });
+
+  it("escalates after repeated forge errors, and a retry merges again without new runs", async () => {
+    const p = await sprintProject({ turns: [eng("S-001")] }, [{ id: "S-001" }], {
+      ...OPTS,
+      forge: { checks: [{ outcomes: ["success"] }] },
+      project: { git: { promote_pr: false } },
+    });
+    p.forge!.update((st) => (st.failures = [{ match: "^gh pr merge", count: 100, message: TIMEOUT }]));
+    const run = () => new Engine(p.rt, p.team, { log: () => {}, mergeRetryMs: 5 }).run();
+    expect((await run()).status).not.toBe("done");
+    let s = p.ledger.readStory("S-001");
+    expect(s.status).toBe("escalated");
+    expect(s.history.at(-1)!.reason).toMatch(/the merge failed 5 times/);
+    expect(s.history.filter((h) => h.from === "merging" && h.to === "verified")).toHaveLength(4);
+
+    p.forge!.update((st) => (st.failures = []));
+    expect(await retryStory(p.ledger, "S-001")).toMatch(/merged again/);
+    expect(p.ledger.readStory("S-001").status).toBe("verified");
+    expect((await run()).status).toBe("done");
+    s = p.ledger.readStory("S-001");
+    expect(s.status).toBe("done");
+    expect(implementRuns(p)).toBe(1);
   });
 });
 

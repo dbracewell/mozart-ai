@@ -12,7 +12,7 @@ import { fastForward, rebaseAndTest } from "../git/merge.ts";
 import { promoteBody, promoteTitle, storyPrBody, storyPrTitle } from "../git/pr-body.ts";
 import { withBodyFile } from "../git/providers/exec.ts";
 import { deleteRemoteBranch, fetchBranch, pushBranch, remoteSha } from "../git/providers/index.ts";
-import type { ChangeRequest, GitProvider } from "../git/providers/types.ts";
+import { isTransientForgeError, type ChangeRequest, type GitProvider } from "../git/providers/types.ts";
 import type { StoryWorktree } from "../git/worktree.ts";
 import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import type { Sprint, Story } from "../ledger/schemas.ts";
@@ -139,6 +139,28 @@ export async function absorbSquashedMain(repo: string, project: ProjectConfig): 
   return commit;
 }
 
+/**
+ * The comment Mozart leaves on a story's PR when its checks fail, so whoever looks at the forge sees
+ * that the PR is red and who is fixing it: the engineer (the fix will be pushed to this PR) or, once
+ * the retries are spent, the human.
+ */
+export function ciFailedComment(o: {
+  story: Pick<Story, "id" | "title">;
+  checks: { name: string; state: string; url?: string }[];
+  failures: number;
+  maxFailures: number;
+  escalated: boolean;
+}): string {
+  const failing = o.checks.filter((c) => c.state === "failure");
+  const list = failing.length
+    ? failing.map((c) => `- ${c.url ? `[${c.name}](${c.url})` : c.name}`).join("\n")
+    : "- (the forge named no failing check)";
+  const head = `**Checks failed** on ${o.story.id} (${o.story.title}), failure ${o.failures} of at most ${o.maxFailures}:\n\n${list}\n\n`;
+  return o.escalated
+    ? `${head}**Needs a human.** Mozart stopped trying to fix this PR. Review the failing checks, then send the story back to the engineer with a hint: \`mozart retry ${o.story.id} "<note>"\`.\n`
+    : `${head}Mozart sent the failing log back to the engineer. The fix will be pushed to this PR and the checks run again.\n`;
+}
+
 function record(
   ctx: CloudContext,
   s: Story,
@@ -167,6 +189,12 @@ export async function cloudMerge(ctx: CloudContext, s: Story, wt: StoryWorktree)
   const repo = ledger.repo;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     if (ctx.stopping()) return { status: "interrupted" };
+    // 0. The story's PR, or one left by a crash. Already merged (on the forge, or by an attempt that
+    // failed afterwards, e.g. on the network): finish, before a rebase onto the merged work conflicts.
+    const known = s.pr
+      ? await provider.getChangeRequest(s.pr.number)
+      : await provider.findChangeRequest(wt.branch, g.integration_branch);
+    if (known?.state === "merged") return finish(ctx, s, known, "human");
     // 1. Rebase, test and push (only git work holds the lock).
     const prep = await ctx.gitLock.run(async () => {
       await syncIntegration(repo, project);
@@ -185,11 +213,8 @@ export async function cloudMerge(ctx: CloudContext, s: Story, wt: StoryWorktree)
     });
     if (prep.status !== "ok") return prep;
 
-    // 2. The PR: reuse the story's, else one left by a crash, else open one.
-    let cr = s.pr
-      ? await provider.getChangeRequest(s.pr.number)
-      : await provider.findChangeRequest(wt.branch, g.integration_branch);
-    if (cr?.state === "merged") return finish(ctx, s, cr, "human");
+    // 2. The PR: reuse the one found above, else open one.
+    let cr = known;
     const body = storyPrBody({
       story: s,
       runs: ledger.runs(),
@@ -233,6 +258,8 @@ export async function cloudMerge(ctx: CloudContext, s: Story, wt: StoryWorktree)
       const again = await provider.getChangeRequest(cr.number);
       if (again.state === "merged") return finish(ctx, s, again, "mozart");
       if (again.mergeable === "no") continue;
+      // The network or the forge failed, not the PR: the engine tries the merge again later.
+      if (isTransientForgeError(e)) throw e;
       return {
         status: "escalate",
         reason: `the forge refused to merge PR #${cr.number}: ${(e as Error).message}`,

@@ -9,6 +9,8 @@ import type { Story, StoryStatus } from "../ledger/schemas.ts";
  *   attempt (or to `escalated`).
  * - An interrupted run puts the story back where it was (`in_progress` → `ready` or `changes_requested`).
  * - A post-sprint task that found nothing to change goes from `in_progress` straight to `done`.
+ * - A story escalated while merging (a forge or network error, not its code) is retried from
+ *   `verified`: its reviews stand.
  */
 export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   draft: ["ready", "cancelled"],
@@ -25,7 +27,7 @@ export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   ],
   blocked: ["ready", "escalated", "cancelled"],
   failed: ["ready", "changes_requested", "escalated", "cancelled"],
-  escalated: ["ready", "cancelled"],
+  escalated: ["ready", "verified", "cancelled"],
   in_review: ["verified", "changes_requested", "escalated", "cancelled"],
   changes_requested: ["in_progress", "escalated", "cancelled"],
   verified: ["merging", "escalated", "cancelled"],
