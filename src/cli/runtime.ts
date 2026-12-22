@@ -6,6 +6,7 @@ import type { HarnessAdapter, HarnessEvent } from "../harness/types.ts";
 import { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord } from "../ledger/schemas.ts";
 import type { CostBasis, Runtime } from "../workflow/runner.ts";
+import { markWorkingCopy } from "../workflow/tracker.ts";
 
 export interface CliContext {
   rt: Runtime;
@@ -23,8 +24,9 @@ export interface RuntimeOptions {
 
 export async function loadContext(repo: string, opts: RuntimeOptions = {}): Promise<CliContext> {
   const ledger = new Ledger(repo);
-  const project = loadProjectConfig(repo);
+  const project = loadProjectConfig(repo, (w) => console.error(`warning: ${w}`));
   const team = loadTeam(repo);
+  markWorkingCopy(ledger, project);
   const adapters = new Map<string, HarnessAdapter>();
   const adapterFor = (h: string): HarnessAdapter => {
     let a = adapters.get(h);

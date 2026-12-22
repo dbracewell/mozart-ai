@@ -29,7 +29,7 @@ export type NeedsYouItem =
       text: string;
     }
   | { kind: "escalated"; story: string; title: string; reason: string; text: string }
-  | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
+  | { kind: "waiting"; story: string; title: string; on: string[]; cancelled: string[]; text: string }
   | { kind: "pr_review"; story: string; title: string; number: number; url: string; text: string }
   | { kind: "promote"; sprint: string; number: number; url: string; text: string }
   | { kind: "budget"; spent: number; limit: number; text: string }
@@ -258,6 +258,8 @@ export interface RunRecord {
 }
 
 export interface Story extends Omit<StoryCard, "costUsd" | "runs" | "since" | "sprint"> {
+  /** Its GitHub issue (tracker.provider). */
+  issue?: { number: number; url: string };
   description: string;
   acceptance_criteria: string[];
   risk: string;

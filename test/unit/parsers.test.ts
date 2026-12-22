@@ -629,9 +629,7 @@ describe("Copilot arguments and permissions", () => {
     const req = { cwd: "/w", prompt: "Do it.", permissions: PROFILES.engineer, timeoutSec: 60 };
     const a = copilotArgs({ ...req, systemPrompt: "Be brief.", model: "claude-sonnet-5.5" }, "/r/u.json");
     expect(a.slice(0, 2)).toEqual(["-p", "Be brief.\n\n---\n\nDo it."]);
-    expect(a).toEqual(
-      expect.arrayContaining(["--output-format", "json", "--no-ask-user", "--disable-builtin-mcps"]),
-    );
+    expect(a).toEqual(expect.arrayContaining(["--output-format", "json", "--no-ask-user"]));
     expect(a.slice(-4)).toEqual(["--model", "claude-sonnet-5.5", "--usage-output-file", "/r/u.json"]);
     const r = copilotArgs({ ...req, systemPrompt: "Be brief.", resumeSessionId: "abc" });
     expect(r[1]).toBe("Do it.");
@@ -704,5 +702,31 @@ describe("filterEnv", () => {
       ["CLAUDE_"],
     );
     expect(Object.keys(env).sort()).toEqual(["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "PATH"]);
+  });
+});
+
+describe("web search", () => {
+  const req = { cwd: "/w", prompt: "p", timeoutSec: 60 };
+  it.each(["planner", "engineer", "reviewer", "auditor"] as const)("is on for a %s", (name) => {
+    const r = { ...req, permissions: PROFILES[name], allowedCommands: ["npm test"] };
+    const claude = claudeArgs(r);
+    expect(claude).toContain("WebSearch");
+    expect(claude).not.toContain("WebFetch");
+    expect(codexArgs(r)).toContain('web_search="live"');
+    expect(openCodeConfig(r).permission.websearch).toBe("allow");
+    const copilot = copilotArgs(r).join(" ");
+    // the search tool alone, not the GitHub server's others
+    expect(copilot).toContain("--add-github-mcp-tool web_search --allow-tool github-mcp-server(web_search)");
+    expect(copilot).not.toMatch(/--allow-tool github-mcp-server( |$)/);
+  });
+
+  it("shows a Codex search with its query, known when it is done", () => {
+    const p = new CodexStreamParser("/w");
+    const item = { id: "item_1", type: "web_search" };
+    expect(p.push(JSON.stringify({ type: "item.started", item: { ...item, query: "" } }))).toEqual([]);
+    expect(p.push(JSON.stringify({ type: "item.completed", item: { ...item, query: "node" } }))).toEqual([
+      { type: "tool_call", tool: "web_search", input: { query: "node" } },
+      { type: "tool_result", tool: "web_search", ok: true },
+    ]);
   });
 });

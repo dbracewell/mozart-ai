@@ -55,7 +55,8 @@
 | **Reporter** | Metrics projections, PM report generation, notifications |
 | **Harness adapters** | Uniform interface over each harness CLI (see 05) |
 | **Workspace manager** | Worktree lifecycle, branch naming, merge queue, conflict detection |
-| **Git providers** | `local`, `github` (gh), `gitlab` (glab), `gitea` (tea) (see 06). Phase 3: `src/git/providers/` (one `exec` with no shell; GitHub tested for real, GitLab and Gitea against the fake forge); the cloud merge in `src/workflow/cloud-merge.ts`; issue mirroring in `src/workflow/mirror.ts` |
+| **Issue tracker** | `local` (files in `.mozart/backlog/`) or `github` (issues through `gh`, the files a working copy); `src/workflow/tracker.ts`, see 06 |
+| **Git providers** | `local`, `github` (gh), `gitlab` (glab), `gitea` (tea) (see 06). Phase 3: `src/git/providers/` (one `exec` with no shell; GitHub tested for real, GitLab and Gitea against the fake forge); the cloud merge in `src/workflow/cloud-merge.ts` |
 | **Ledger and memory** | Persisted state, artifacts, event log, search index (see 08). Phase 4: retrieval over the whole ledger (`src/memory/search.ts`, the `docs` FTS5 table in `src/ledger/index.ts`), the repo map (`src/memory/repo-map.ts`), prompt notes (`src/memory/prompt-notes.ts`), and the `mozart-memory` MCP server for Claude Code runs (`src/memory/mcp.ts`, `bin/mozart-memory-mcp.ts`) |
 
 ## Project layout on disk
@@ -195,7 +196,7 @@ Mozart validates this against a schema; if missing or invalid it runs one repair
 
 - Each role has a harness permission profile (e.g. engineers may edit files and run tests in their worktree; PM may only write under `.mozart/product/`).
 - Use harness-native sandboxing where available (Codex sandbox modes, Claude Code permission modes / allowed tools, OpenCode permissions), and optionally a container per run (Execution, below).
-- Network access for agents off by default except package registries (configurable).
+- Agents may search the web through their harness (doc 05, "Web search"). Mozart does not otherwise restrict the network by host.
 - Secrets come from the environment of the orchestrator, never written into prompts or ledger; transcripts are scrubbed for known secret patterns.
 - Security Engineer role reviews diffs for vulnerabilities, but is a gate, not a guarantee.
 

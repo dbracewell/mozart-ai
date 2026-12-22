@@ -50,7 +50,7 @@ Planning roles (PM, TM, SM) are singletons; delivery roles scale horizontally.
 ### Software Engineer
 - **Mission:** Implement one story to its acceptance criteria.
 - **Does:** Works in its own worktree; writes code and unit tests; runs the test suite; commits with story id; writes result block; records learnings.
-- **Permissions:** Full edit inside its worktree; run build/test commands; network limited to package registries; no push (Mozart pushes).
+- **Permissions:** Full edit inside its worktree; run build/test commands; web search; no push (Mozart pushes).
 
 ### Tester
 - **Mission:** Independently verify a story.

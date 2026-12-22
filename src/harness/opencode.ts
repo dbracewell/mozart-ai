@@ -166,7 +166,8 @@ export function openCodeMcp(mcpConfig: string): Rec {
 export function openCodeConfig(req: RunRequest, instructionsDir?: string): Rec {
   const cfg: Rec = {
     $schema: "https://opencode.ai/config.json",
-    permission: openCodePermission(req.permissions, req.allowedCommands),
+    // OpenCode allows searches by default; said here so the user's own config cannot turn it into a question.
+    permission: { ...openCodePermission(req.permissions, req.allowedCommands), websearch: "allow" },
     autoupdate: false,
     share: "disabled",
   };

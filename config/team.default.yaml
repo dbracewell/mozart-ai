@@ -27,7 +27,6 @@ roles:
     count: 1
     model: opus
     permissions: planner
-    talks_to_human: true
 
   tech_manager:
     count: 1

@@ -69,7 +69,7 @@ describe("project settings", () => {
     expect(() => parseSettingValue(findSetting("git.provider"), "forge")).toThrow(ConfigError);
     expect(() => parseSettingValue(findSetting("workflow.sprint_points"), "2.5")).toThrow(/whole number/);
     expect(() => parseSettingValue(findSetting("notifications.on"), "gate,lunch")).toThrow(/lunch/);
-    expect(() => parseSettingValue(findSetting("budget.on_exceeded"), "stop")).toThrow(/always/);
+    expect(() => parseSettingValue(findSetting("execution.harnesses"), "claude-code,agy")).toThrow(/agy/);
   });
 
   it("set a list of objects (workflow.post_sprint) as JSON, checked by the schema", () => {
@@ -139,8 +139,8 @@ describe("the config wizard", () => {
       "", // require_human_pr_review
       "", // draft_prs
       "", // promote_pr
-      "", // mirror_issues
       "", // poll_seconds
+      "n", // tracker
       "n", // commands
       "n", // workflow
       "n", // budget
@@ -174,7 +174,7 @@ describe("the config wizard", () => {
     expect(io.out.join("\n")).not.toContain("git.merge_method");
     expect(r).toEqual({ saved: false, changes: [] });
 
-    const io2 = scripted(["gitlab", ...Array<string>(15).fill(""), "n"]);
+    const io2 = scripted(["gitlab", ...Array<string>(14).fill(""), "n"]);
     const r2 = await runConfigWizard(repo, loadProjectConfig(repo), io2, ["git"]);
     expect(io2.out.join("\n")).toContain("git.merge_method");
     expect(r2).toEqual({ saved: false, changes: [{ key: "git.provider", value: "gitlab" }] });

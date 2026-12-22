@@ -215,8 +215,14 @@ export function copilotArgs(req: RunRequest, usageFile?: string): string[] {
     "json",
     "--no-auto-update",
     "--no-ask-user",
-    // The built-in GitHub MCP server would let an agent act on the forge; Mozart does that itself.
-    "--disable-builtin-mcps",
+    // Web search is a tool of the built-in GitHub MCP server. Only that tool is loaded: the others would
+    // let an agent act on the forge, which Mozart does itself.
+    "--add-github-mcp-tool",
+    "web_search",
+    "--allow-tool",
+    "github-mcp-server(web_search)",
+    "--disable-mcp-server",
+    "githubiq",
     ...copilotPermissionArgs(req.permissions, req.cwd, req.allowedCommands),
   ];
   if (req.model) args.push("--model", req.model);

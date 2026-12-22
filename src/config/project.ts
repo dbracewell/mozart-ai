@@ -7,6 +7,9 @@ import { z } from "zod";
 /** The agent image `mozart image build` builds (config/docker/Dockerfile); bump with the pinned CLIs. */
 export const DEFAULT_IMAGE = "mozart-agent:1";
 
+/** Harnesses that can run in the container (execution.harnesses). */
+export const CONTAINER_HARNESSES = ["claude-code", "codex"] as const;
+
 const Gate = z.enum(["required", "auto"]);
 
 /** A task for an agent at the end of each sprint (workflow.post_sprint). */
@@ -28,7 +31,6 @@ export type PostSprintTask = z.infer<typeof PostSprintTaskSchema>;
 export const ProjectConfigSchema = z.object({
   version: z.literal(1).default(1),
   project: z.string(),
-  team: z.string().default("default"),
   git: z
     .object({
       /** local: merge into the local integration branch. Others: through pull/merge requests (docs/06). */
@@ -51,15 +53,26 @@ export const ProjectConfigSchema = z.object({
       ci_timeout_minutes: z.number().positive().default(30),
       /** D6: wait for a human's approval on the forge before merging a story's PR. */
       require_human_pr_review: z.boolean().default(false),
+      /** Open story PRs as drafts; Mozart marks one ready once its checks and review passed, then merges it. */
       draft_prs: z.boolean().default(false),
       /** At sprint end, open a PR from the integration branch to main for the human to merge. */
       promote_pr: z.boolean().default(true),
-      /** One-way: an issue per story on the forge, updated as its status changes. */
-      mirror_issues: z.boolean().default(false),
-      /** With mirror_issues: a milestone per sprint, holding its stories' issues, closed when the sprint ends (GitHub). */
-      mirror_milestones: z.boolean().default(true),
       /** First poll interval for PR status; doubles up to 60 s. */
       poll_seconds: z.number().positive().default(10),
+    })
+    .prefault({}),
+  /** Where the epics and stories live (docs/06, "Issue tracker"); independent of git.provider. */
+  tracker: z
+    .object({
+      /**
+       * local: files under .mozart/backlog/. github: GitHub issues, read and written through gh; the
+       * files are then a working copy that git ignores.
+       */
+      provider: z.enum(["local", "github"]).default("local"),
+      /** The CLI to run (default: git.cli with git.provider github, else gh). */
+      cli: z.string().optional(),
+      /** A milestone per sprint, holding its stories' issues, closed when the sprint ends. */
+      milestones: z.boolean().default(true),
     })
     .prefault({}),
   /** Commands Mozart runs itself and allows engineers and reviewers to run. */
@@ -80,7 +93,6 @@ export const ProjectConfigSchema = z.object({
     .object({
       gates: z
         .object({
-          features_approval: z.literal("required").default("required"),
           design_approval: z.enum(["always", "high_risk", "never"]).default("high_risk"),
           sprint_start: Gate.default("required"),
         })
@@ -125,7 +137,6 @@ export const ProjectConfigSchema = z.object({
       per_sprint_usd: z.number().positive().default(40),
       /** For harnesses that report no cost (agy): stop a run after this many output tokens. */
       per_run_output_tokens: z.number().int().positive().default(60_000),
-      on_exceeded: z.literal("pause_and_escalate").default("pause_and_escalate"),
     })
     .prefault({}),
   /** Pings when something waits on the human (src/notify.ts); sent by `mozart serve`. */
@@ -141,10 +152,8 @@ export const ProjectConfigSchema = z.object({
     .prefault({}),
   memory: z
     .object({
-      commit_ledger: z.boolean().default(true),
       brief_max_tokens: z.number().int().positive().default(2000),
       learnings_auto_accept: z.boolean().default(false),
-      retrieval: z.literal("fts").default("fts"),
       /** Give Claude Code, Codex, OpenCode and Copilot runs the mozart-memory MCP server (docs/08). */
       mcp: z.boolean().default(true),
     })
@@ -157,7 +166,7 @@ export const ProjectConfigSchema = z.object({
       image: z.string().default(DEFAULT_IMAGE),
       /** Harnesses that run in the container; others stay on the host (agy has no Linux CLI; OpenCode 2.x keeps
        * its sign-in in a database Mozart cannot hand to a container). */
-      harnesses: z.array(z.string()).default(["claude-code", "codex"]),
+      harnesses: z.array(z.enum(CONTAINER_HARNESSES)).default(["claude-code", "codex"]),
       /** docker run --network. */
       network: z.string().default("bridge"),
       /** Where the Claude Code token (`claude setup-token`) comes from: an env var, or a file (default: `claude-token` in Mozart's config folder, ~/.config/mozart). */
@@ -186,7 +195,48 @@ export function parseProjectConfig(raw: unknown, source = "project.yaml"): Proje
   return r.data;
 }
 
-export function loadProjectConfig(repo: string): ProjectConfig {
+/**
+ * Settings that no longer exist, and what to tell a project that relied on one. `mozart init` writes
+ * every setting, so files hold them at their defaults: those are dropped without a word.
+ */
+const REMOVED: Record<string, (v: unknown) => string | undefined> = {
+  team: (v) => (v === "default" ? undefined : "never had an effect: the team is set in .mozart/team.yaml"),
+  "git.mirror_issues": (v) =>
+    v === true
+      ? "was removed: `mozart config tracker.provider github` keeps the stories in GitHub issues"
+      : undefined,
+  "git.mirror_milestones": () => undefined,
+  "workflow.gates.features_approval": () => undefined,
+  // read by parseProjectConfig
+  "workflow.test_command": () => undefined,
+  "budget.on_exceeded": () => undefined,
+  "memory.commit_ledger": (v) =>
+    v === false ? "never had an effect: use .gitignore to keep .mozart/ out of git" : undefined,
+  "memory.retrieval": () => undefined,
+};
+
+/** What `raw` says that has no effect: unknown names (typos), and removed settings that were in use. */
+export function configWarnings(raw: unknown, cfg: ProjectConfig): string[] {
+  const out: string[] = [];
+  // Zod drops what the schema does not have, so a key missing from the parsed config is unknown.
+  const walk = (a: unknown, b: unknown, path: string[]): void => {
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return;
+    for (const [k, v] of Object.entries(a)) {
+      const key = [...path, k].join(".");
+      if (Object.hasOwn(b, k)) walk(v, (b as Record<string, unknown>)[k], [...path, k]);
+      else if (!Object.hasOwn(REMOVED, key)) out.push(`unknown setting ${key} (ignored)`);
+      else {
+        const why = REMOVED[key]!(v);
+        if (why) out.push(`${key} ${why}`);
+      }
+    }
+  };
+  walk(raw, cfg, []);
+  return out;
+}
+
+/** `warn` is told about settings in the file that have no effect. */
+export function loadProjectConfig(repo: string, warn?: (line: string) => void): ProjectConfig {
   const p = projectConfigPath(repo);
   if (!existsSync(p)) throw new ProjectConfigError(`no ${p}: run \`mozart init\` first`);
   let raw: unknown;
@@ -195,7 +245,9 @@ export function loadProjectConfig(repo: string): ProjectConfig {
   } catch (e) {
     throw new ProjectConfigError(`${p}: ${(e as Error).message}`);
   }
-  return parseProjectConfig(raw, p);
+  const cfg = parseProjectConfig(raw, p);
+  if (warn) for (const w of configWarnings(raw, cfg)) warn(`.mozart/project.yaml: ${w}`);
+  return cfg;
 }
 
 export function renderProjectConfig(cfg: ProjectConfig): string {

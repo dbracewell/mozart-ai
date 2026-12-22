@@ -47,14 +47,12 @@ interface GitProvider {
   failedCheckLog(cr, max): Promise<string>;
   reviewComments(n, since?): Promise<string[]>;  // only reviews newer than Mozart's last push
   comment(n, bodyFile): Promise<void>;
+  markReady(n): Promise<void>;                   // out of draft (draft_prs)
   merge(n, method: "merge" | "squash" | "rebase"): Promise<void>;
-  createIssue?(o): Promise<{ number; url }>;     // issue mirroring
-  updateIssue?(n, o): Promise<void>;           // o.milestone: the milestone's title
-  findMilestone?(title): Promise<Milestone | undefined>;   // milestones (GitHub only so far)
-  createMilestone?(o): Promise<Milestone>;
-  updateMilestone?(n, o): Promise<void>;
 }
 ```
+
+GitHub also implements `IssueStore` (`listIssues`, `getIssue`, `editIssue`) for the issue tracker below. It reads through `gh api repos/{owner}/{repo}/issues`, because `gh issue list` does not report the author's association with the repository.
 
 Every CLI call goes through one injected `exec(bin, argv)`: no shell, so titles and bodies are never interpreted. Bodies go through a file where the CLI takes one. Errors are redacted of token-shaped strings, and the probe records the version and repository but not the account. Mozart never creates the hosted repository: the human does, then `mozart init --provider github` or `mozart remote check` verifies the CLI and the remote and pushes `main` and the integration branch if they are missing.
 
@@ -70,7 +68,8 @@ Every CLI call goes through one injected `exec(bin, argv)`: no shell, so titles 
 | Review comments | `gh pr view N --json reviews`, `gh api repos/{owner}/{repo}/pulls/N/comments` | `glab api …/merge_requests/N/notes` | `GET pulls/N/reviews` |
 | Update / comment | `gh pr edit`, `gh pr comment --body-file` | `glab mr update`, `glab mr note -m` | `PATCH pulls/N`, `POST issues/N/comments` |
 | Merge | `gh pr merge N --squash\|--merge\|--rebase` (not `--delete-branch`, which touches local branches) | `glab mr merge N --yes [--squash\|--rebase]` | `POST pulls/N/merge {"Do": method}` |
-| Issues | `gh issue create/view/edit/close/reopen`, labels made with `gh label create --force` | `glab issue create/view/update/close/reopen` | `POST/PATCH issues`, labels by id (`GET/POST labels`, `PUT issues/N/labels`) |
+| Out of draft | `gh pr ready N` | `glab mr update N --ready` | `PATCH pulls/N` without the "WIP:" title prefix |
+| Issues (tracker) | `gh issue create/view/edit/close/reopen`, `gh api …/issues`, labels made with `gh label create --force` | none yet | none yet |
 
 Notes:
 - gh is tested from 2.40 to 2.106 (the probe warns outside that range). GitLab and Gitea were built from their CLIs' documentation and GitLab's and Gitea's REST shapes. They run only against the fake forge (`bin/mozart-fake-forge.ts`), and their probes say so. Before relying on them, run the cloud tests against a real host.
@@ -88,14 +87,32 @@ Notes:
    - Checks still pending after `ci_timeout_minutes` (30): escalated.
    - `require_human_pr_review` (D6): wait for an approval. Needs you shows "PR review" with a link and "I've reviewed it: check now". Requested changes go to the engineer. A forge keeps "changes requested" as the decision after new pushes, so only reviews submitted after Mozart's last push count. An older request means the PR waits for a re-review.
    - The PR no longer merges cleanly (the remote integration moved): rebase again, up to three times. A closed PR, or a push by someone else to its branch, escalates.
+   - `draft_prs`: the PR is opened as a draft and marked ready once its checks and the review passed, since forges refuse to merge drafts. It is then polled again before the merge, in case that started new checks.
 5. Merge through the CLI (`merge_method`, default squash), fast-forward the local integration branch to the remote's, delete the remote branch, and remove the worktree. A PR merged by hand on the forge is finished the same way.
 6. One merge at a time, as locally. Implementing and reviewing go on while a PR waits for CI.
 7. A stop or crash leaves the story `verified` with `s.pr`. The next merge sees the pushed head and the open PR, and resumes waiting without pushing again. Every attempt first looks the PR up: one already merged (on the forge, or by an attempt that failed afterwards) is finished at once, before a rebase onto its own merged work could conflict.
 8. A forge CLI or network failure during the merge (`gh pr view` timing out, a `gh pr merge` that fails with a timeout, TLS or 5xx error: `isTransientForgeError`) says nothing about the code: the story goes back to `verified` (`merge.error` event) and the merge is tried again after 30 s, doubling up to 10 min. After four such failures in a row the fifth escalates, and `mozart retry` resumes at the merge (`verified`), keeping the reviews, instead of sending the story back to its engineer. The same goes for any escalation out of `merging` except failing CI, which is about the code.
 9. At sprint end: one promote PR, integration → `main`, with the sprint's stories and their PRs. Mozart never merges it. Needs you shows it ("I've merged it" checks its state), and it does not hold up planning the next sprint.
 
-## Backlog mirroring (built, `git.mirror_issues`)
+## Issue tracker (built, `tracker.provider`)
 
-One issue per story, created when the story is planned into a sprint (after `mozart plan`, from the CLI or the dashboard; `mirrorPlan` in `src/workflow/mirror.ts`) or when the engine first sees it, and updated after each status change. Labels are `mozart`, `status:<status>` and the epic. The issue closes when the story is done or cancelled. The story's PR says `Closes #<issue>`, and the promote PR says it for every done story with an issue, so merging links each PR to its issue. GitHub and GitLab act on closing keywords only in a PR into the default branch: a story PR into the integration branch only cross-references its issue, which the mirror closes when the story is done, and the promote PR's merge into `main` records the closing links. Updates run one at a time after the transition that caused them. A failure is logged as `mirror.error` without stopping the sprint. One-way: the ledger stays authoritative, and edits on the forge are not read back.
+Where the epics and stories live is separate from where the stories merge: `tracker.provider` is `local` (files in `.mozart/backlog/`) or `github` (issues, through `gh`), with any `git.provider`. Code: `src/workflow/tracker.ts` (`IssueTracker`), `src/workflow/issue-format.ts`; the forge side is `IssueStore` in `src/git/providers/types.ts`, which only GitHub implements.
 
-**Milestones** (`git.mirror_milestones`, default on with `mirror_issues`; GitHub only): each sprint is a milestone titled with its id (`sprint-01`), created with the sprint's first mirroring and described from the ledger (stories, points, carry-over, dates). Each story's issue is put in the milestone of the latest sprint that lists it, so a carried-over story's issue moves to the next sprint's milestone. A milestone closes when its sprint is done (at the end of `mozart run`, or when `mozart plan --next` closes an unfinished sprint). The sprint records the milestone (`sprint.milestone`) and a story's issue records the sprint it was put in (`issue.sprint`). A milestone missing from the ledger is looked up by title before one is created, so a crash does not create a duplicate. `gh` has no milestone command: the provider calls the REST API through `gh api` (`repos/{owner}/{repo}/milestones`), with the description read from a file (`-F description=@file`), and sets an issue's milestone with `gh issue create|edit --milestone <title>`. On a forge whose provider has no milestone methods (GitLab and Gitea so far), Mozart logs that once and mirrors the issues without milestones.
+**What is where.** The issue holds what people and planners write: title, description, acceptance criteria and, in a YAML block under `### Planning`, epic, estimate, dependencies, roles, needs, areas, risk. Epics are issues labelled `epic`. Status is a label that Mozart writes. What only Mozart needs (attempts, sessions, worktree, reviews, notes) stays in the story's file. The file also has the issue's text, as a working copy that agents and the dashboard read; `.mozart/backlog/.gitignore` keeps epics and stories out of git, so the repository holds no second copy. Deleting the files and `.mozart/cache/` loses only that run state: the next pull restores the backlog, with unfinished stories back at `ready`. Sprints, follow-ups and events stay in the ledger.
+
+**Reading.** `pullBacklog` runs before `mozart plan`, `plan --check`, `change` and `run`, and refuses to go on if GitHub cannot be read. During a sprint the engine reads one story's issue again right before each engineer run (`refresh`), so `gh` supplies the text in the prompt; if that read fails, the last text is used with a warning. Reviewers judge against the text the engineer had.
+
+**Which side wins.** `.mozart/cache/tracker.json` keeps, per id, the issue number and a fingerprint of the text both sides last agreed on. An issue that differs from it was edited on GitHub and wins. A file that differs was written by Mozart (planning, `mozart change`) and is published. A status update never writes the body, so it cannot undo an edit. If both changed, a pull keeps the issue's text; an edit made while the SM is changing the same story is replaced, with a warning (GitHub keeps the edit history).
+
+**Limits on edits.** An edit that would make the backlog invalid (`checkBacklog`) is not taken. Once a story has started only its title, description, criteria and estimate can change, and the engineer gets a `change` note. A finished story ignores edits. Closing the issue cancels a `ready` or `draft` story; for one in progress Mozart warns and names `mozart cancel`. Issue text goes into prompts, so a new issue counts only if its author is an owner, member or collaborator, and comments are not read.
+
+**Writing.** The engine queues an update after each status change; they run one at a time. A failure is a `tracker.error` event and is retried at the next status change, run or `mozart tracker sync`. An epic closes when all its stories are finished. `plan --redo` closes the issues of dropped stories as not planned. The number of a created issue is recorded at once, and a pull finds issues by title, so a crash does not duplicate them. Issues written by the older one-way mirror are taken over.
+
+GitLab and Gitea have no tracker yet: they need `IssueStore` (list, read, create, edit, milestones) in their providers.
+
+**Milestones** (`tracker.milestones`, default on): each sprint is a milestone titled with its id (`sprint-01`) and described from the ledger. A story's issue is in the milestone of the latest sprint that lists it, so a carried-over story moves to the next one. A milestone closes when its sprint is done (at the end of `mozart run`, or when `mozart plan --next` closes an unfinished sprint). The sprint records it (`sprint.milestone`), and one missing from the ledger is looked up by title before it is created. `gh` has no milestone command: the provider calls the REST API through `gh api`.
+
+**Links to PRs.** With `git.provider: github` too, a story's PR says `Closes #<issue>` and the promote PR says it for every done story. GitHub acts on the keyword only in a PR into the default branch; the tracker closes the issue itself when the story is done.
+
+**The one-way mirror is gone** (2026-12-22): `git.mirror_issues` and `git.mirror_milestones` copied the stories to forge issues without reading them back. The tracker replaces them on GitHub; GitLab and Gitea have no issues until they get a tracker.
+

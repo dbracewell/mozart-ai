@@ -129,7 +129,7 @@ export const StorySchema = z.object({
   /** Stacked mode: the unmerged dependency this story's branch started from, and that branch's tip then. */
   stacked_on: z.object({ story: z.string(), sha: z.string() }).optional(),
   pr: StoryPrSchema.optional(),
-  /** Its mirrored issue on the forge (git.mirror_issues), and the status last written to it. */
+  /** Its GitHub issue (tracker.provider), and the status last written to it. */
   issue: z
     .object({
       number: z.number().int().positive(),
@@ -166,7 +166,7 @@ export const SprintSchema = z.object({
   carried_over: z.array(z.string()).default([]),
   /** The stories made from workflow.post_sprint once the sprint's own stories were finished (set once). */
   post_sprint: z.array(StoryIdSchema).optional(),
-  /** Its milestone on the forge (git.mirror_milestones), and the state last written to it. */
+  /** Its GitHub milestone (tracker.milestones), and the state last written to it. */
   milestone: z
     .object({ number: z.number().int().positive(), url: z.string(), state: z.enum(["open", "closed"]) })
     .optional(),

@@ -8,19 +8,23 @@ import { FAKE_HARNESS_BIN, FakeStreamParser } from "../../src/harness/fake.ts";
 import { PROFILES } from "../../src/harness/profiles.ts";
 import { spawnRun } from "../../src/harness/process.ts";
 import { runRole } from "../../src/workflow/runner.ts";
-import { fakeProject } from "../helpers/project.ts";
+import { fakeProject, type FakeProject } from "../helpers/project.ts";
 import { RESULT_DONE, tempRepo } from "../helpers/tmp.ts";
 
 const IMAGE = process.env.MOZART_IMAGE ?? "mozart-agent:1";
 
 describe("docker isolation", () => {
+  // The config takes only the real harnesses that work in a container.
+  const isolateFake = (p: FakeProject) => (p.project.execution.harnesses = ["fake"] as never);
+
   it("refuses a run that should be isolated when it cannot be, instead of running it on the host", async () => {
     const p = await fakeProject(
       { turns: [{ steps: [{ write: "ran-on-host.txt", content: "x\n" }], final: RESULT_DONE() }] },
       {
-        project: { execution: { isolation: "docker", harnesses: ["fake"], image: "mozart-no-such-image:0" } },
+        project: { execution: { isolation: "docker", image: "mozart-no-such-image:0" } },
       },
     );
+    isolateFake(p);
     const wt = join(p.repo, ".worktrees/S-001");
     execFileSync("git", ["worktree", "add", "-q", "-b", "mozart/S-001-x", wt], { cwd: p.repo });
     const out = await runRole(p.rt, {
@@ -41,9 +45,10 @@ describe("docker isolation", () => {
     const p = await fakeProject(
       { turns: [{ steps: [], final: RESULT_DONE() }] },
       {
-        project: { execution: { isolation: "docker", harnesses: ["fake"], image: "mozart-no-such-image:0" } },
+        project: { execution: { isolation: "docker", image: "mozart-no-such-image:0" } },
       },
     );
+    isolateFake(p);
     const out = await runRole(p.rt, {
       kind: "backlog",
       agent: firstAgent(p.team, ROLE.sm),

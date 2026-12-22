@@ -86,7 +86,11 @@ async function mergeIntoIntegration(repo: string, main: string, integration: str
 
 export async function initProject(
   repo: string,
-  opts: { testCommand?: string; provider?: ProjectConfig["git"]["provider"] } = {},
+  opts: {
+    testCommand?: string;
+    provider?: ProjectConfig["git"]["provider"];
+    tracker?: ProjectConfig["tracker"]["provider"];
+  } = {},
 ): Promise<InitResult> {
   const notes: string[] = [];
   if (!(await gitTry(repo, ["rev-parse", "--git-dir"])).ok)
@@ -119,10 +123,18 @@ export async function initProject(
   let config: ProjectConfig;
   if (existed) {
     config = loadProjectConfig(repo);
+    const set: string[] = [];
     if (opts.provider && opts.provider !== config.git.provider) {
       config.git.provider = opts.provider;
+      set.push(`git.provider to ${opts.provider}`);
+    }
+    if (opts.tracker && opts.tracker !== config.tracker.provider) {
+      config.tracker.provider = opts.tracker;
+      set.push(`tracker.provider to ${opts.tracker}`);
+    }
+    if (set.length) {
       atomicWrite(projectConfigPath(repo), renderProjectConfig(config));
-      notes.push(`set git.provider to ${opts.provider} in .mozart/project.yaml`);
+      notes.push(`set ${set.join(" and ")} in .mozart/project.yaml`);
     } else notes.push(".mozart/project.yaml already exists: left unchanged");
   } else {
     const test = opts.testCommand ?? detectTestCommand(repo);
@@ -130,6 +142,7 @@ export async function initProject(
     config = parseProjectConfig({
       project: basename(repo),
       git: { main_branch: head, provider: opts.provider ?? "local" },
+      tracker: { provider: opts.tracker ?? "local" },
       commands: { test },
     });
     ledger.ensureLayout();

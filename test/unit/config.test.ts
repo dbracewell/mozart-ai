@@ -1,7 +1,10 @@
-import { writeFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { allowedCommands, parseProjectConfig } from "../../src/config/project.ts";
+import { parse } from "yaml";
+import { allowedCommands, configWarnings, parseProjectConfig } from "../../src/config/project.ts";
+import { projectSettings } from "../../src/config/settings.ts";
 import {
   deepMerge,
   loadTeam,
@@ -112,13 +115,61 @@ describe("project config", () => {
     expect(cfg.budget.per_sprint_usd).toBe(40);
   });
 
-  it("parses the example project file", async () => {
-    const { parse } = await import("yaml");
-    const { readFileSync } = await import("node:fs");
-    const raw = parse(readFileSync(new URL("../../examples/mozart.project.yaml", import.meta.url), "utf8"));
+  it("the example project file has every setting, and nothing else", () => {
+    const text = readFileSync(new URL("../../examples/mozart.project.yaml", import.meta.url), "utf8");
+    const raw = parse(text) as unknown;
     const cfg = parseProjectConfig(raw);
-    expect(cfg.project).toBe("todo-api");
-    expect(allowedCommands(cfg)).toEqual(["npm test"]);
+    expect(configWarnings(raw, cfg)).toEqual([]);
+    expect(raw).not.toHaveProperty("workflow.test_command");
+    const has = (o: unknown, path: string[]): boolean =>
+      !path.length ||
+      (!!o &&
+        typeof o === "object" &&
+        has((o as Record<string, unknown>)[path[0]!], path.slice(1)) &&
+        Object.hasOwn(o, path[0]!));
+    for (const s of projectSettings()) {
+      const name = s.path.at(-1)!;
+      // An optional setting may be shown commented out.
+      if (s.optional && !has(raw, s.path)) expect(text).toMatch(new RegExp(`# ${name}: `));
+      else expect(raw, s.key).toHaveProperty(s.path);
+    }
+    expect(allowedCommands(cfg)).toContain("npm test");
+  });
+
+  it("the example team file is a valid team", () => {
+    const path = fileURLToPath(new URL("../../examples/team.default.yaml", import.meta.url));
+    const known = Object.keys(loadTeamConfig().roles);
+    const cfg = loadTeamConfig(undefined, path);
+    expect(Object.keys(cfg.roles)).toEqual(known);
+    expect(resolveTeam(cfg).agents.length).toBeGreaterThan(5);
+  });
+
+  it("warns about settings that have no effect, but not about removed ones left at their default", () => {
+    const warnings = (raw: object) => {
+      const r = { project: "x", ...raw };
+      return configWarnings(r, parseProjectConfig(r));
+    };
+    expect(warnings({ budgt: { enforce: false }, git: { merge_methd: "rebase" } })).toEqual([
+      "unknown setting budgt (ignored)",
+      "unknown setting git.merge_methd (ignored)",
+    ]);
+    expect(
+      warnings({ workflow: { post_sprint: [{ role: "tech_writer", title: "t", task: "t", need: ["x"] }] } }),
+    ).toEqual(["unknown setting workflow.post_sprint.0.need (ignored)"]);
+    // what an older `mozart init` wrote
+    expect(
+      warnings({
+        version: 1,
+        team: "default",
+        git: { mirror_issues: false, mirror_milestones: true },
+        workflow: { gates: { features_approval: "required" }, test_command: "npm test" },
+        budget: { on_exceeded: "pause_and_escalate", per_kind: { pm: 9, triage: 1 } },
+        memory: { commit_ledger: true, retrieval: "fts" },
+      }),
+    ).toEqual([]);
+    const used = warnings({ team: "web", git: { mirror_issues: true }, memory: { commit_ledger: false } });
+    expect(used).toHaveLength(3);
+    expect(used[1]).toMatch(/^git\.mirror_issues was removed: .*tracker\.provider github/);
   });
 
   it("lets agents run the product's run command", () => {

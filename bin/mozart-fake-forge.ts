@@ -54,6 +54,10 @@ export interface FakeIssue {
   state: "OPEN" | "CLOSED";
   /** The milestone's title (gh). */
   milestone?: string;
+  /** Closed as "not planned" (gh). */
+  notPlanned?: boolean;
+  /** The author's association with the repository (gh; default OWNER). */
+  association?: string;
 }
 
 export interface FakeMilestone {
@@ -260,17 +264,6 @@ function closePr(pr: FakePr): void {
   pr.state = "CLOSED";
 }
 
-function createIssue(s: FakeForgeState, title: string, body: string, labels: string[]): FakeIssue {
-  s.nextNumber ??= 1;
-  const issue: FakeIssue = { number: s.nextNumber++, title, body, labels, state: "OPEN" };
-  s.issues.push(issue);
-  return issue;
-}
-
-function findIssue(s: FakeForgeState, n: string | undefined): FakeIssue {
-  return s.issues.find((i) => String(i.number) === n) ?? fail(`issue ${n} not found`);
-}
-
 // --- gh ---
 
 function argsOf(argv: string[]) {
@@ -392,6 +385,10 @@ function gh(s: FakeForgeState, argv: string[]): string {
     });
     return "";
   }
+  if (a === "pr" && b === "ready") {
+    findPr(s, argv[2]).draft = false;
+    return "";
+  }
   if (a === "pr" && b === "merge") {
     const pr = findPr(s, argv[2]);
     const method = has("--merge", "-m")
@@ -414,6 +411,7 @@ function gh(s: FakeForgeState, argv: string[]): string {
     const m = /pulls\/(\d+)\/comments$/.exec(b ?? "");
     if (m) return JSON.stringify(findPr(s, m[1]).lineComments);
     const path = argv.slice(1).find((x) => x.startsWith("repos/"));
+    if (path?.startsWith("repos/{owner}/{repo}/issues")) return ghIssuesApi(s, path);
     if (path?.startsWith("repos/{owner}/{repo}/milestones")) return ghMilestones(s, argv, path);
     fail(`fake gh api: unsupported path ${b}`, 2);
   }
@@ -459,6 +457,32 @@ function ghMilestones(s: FakeForgeState, argv: string[], path: string): string {
     if (fields.state === "open" || fields.state === "closed") m.state = fields.state;
   }
   return JSON.stringify(json(m));
+}
+
+/** `gh api` on repos/{owner}/{repo}/issues[/<n>], reading only. */
+function ghIssuesApi(s: FakeForgeState, path: string): string {
+  const json = (i: FakeIssue) => ({
+    number: i.number,
+    html_url: `${HOST}/${s.repo}/issues/${i.number}`,
+    title: i.title,
+    body: i.body || null,
+    state: i.state.toLowerCase(),
+    state_reason: i.state === "OPEN" ? null : i.notPlanned ? "not_planned" : "completed",
+    labels: i.labels.map((name) => ({ name })),
+    author_association: i.association ?? "OWNER",
+  });
+  const [route, query = ""] = path.split("?");
+  const n = /issues\/(\d+)$/.exec(route!)?.[1];
+  if (n)
+    return JSON.stringify(
+      json(s.issues.find((i) => String(i.number) === n) ?? fail("gh: Not Found (HTTP 404)")),
+    );
+  const q = new URLSearchParams(query);
+  const size = Number(q.get("per_page") ?? 30);
+  const from = (Number(q.get("page") ?? 1) - 1) * size;
+  const label = q.get("labels");
+  const all = s.issues.filter((i) => !label || i.labels.includes(label));
+  return JSON.stringify(all.slice(from, from + size).map(json));
 }
 
 function milestoneTitle(s: FakeForgeState, title: string | undefined): string | undefined {
@@ -513,10 +537,17 @@ function ghIssue(s: FakeForgeState, argv: string[]): string {
     const rm = all("--remove-label");
     i.labels = i.labels.filter((l) => !rm.includes(l));
     i.milestone = milestoneTitle(s, opt("--milestone")) ?? i.milestone;
+    if (argv.includes("--remove-milestone")) delete i.milestone;
     return `${url(i.number)}\n`;
   }
-  if (b === "close") return (void (find(argv[2]).state = "CLOSED"), "");
-  if (b === "reopen") return (void (find(argv[2]).state = "OPEN"), "");
+  if (b === "close") {
+    Object.assign(find(argv[2]), { state: "CLOSED", notPlanned: opt("--reason") === "not planned" });
+    return "";
+  }
+  if (b === "reopen") {
+    Object.assign(find(argv[2]), { state: "OPEN", notPlanned: false });
+    return "";
+  }
   return fail(`fake gh issue: unsupported ${b}`, 2);
 }
 
@@ -582,6 +613,7 @@ function glab(s: FakeForgeState, argv: string[]): string {
     const pr = findPr(s, argv[2]);
     pr.title = opt("--title", "-t") ?? pr.title;
     pr.body = opt("--description", "-d") ?? pr.body;
+    if (has("--ready", "-r")) pr.draft = false;
     return `${url(pr.number)}\n`;
   }
   if (a === "mr" && b === "close") {
@@ -605,34 +637,6 @@ function glab(s: FakeForgeState, argv: string[]): string {
     return "";
   }
   if (a === "api") return glabApi(s, b ?? "");
-  if (a === "issue" && b === "create") {
-    const labels = (opt("--label", "-l") ?? "").split(",").filter(Boolean);
-    const i = createIssue(s, opt("--title", "-t") ?? "", opt("--description", "-d") ?? "", labels);
-    return `${HOST}/${s.repo}/-/issues/${i.number}\n`;
-  }
-  if (a === "issue" && b === "view") {
-    const i = findIssue(s, argv[2]);
-    return JSON.stringify({
-      iid: i.number,
-      title: i.title,
-      labels: i.labels,
-      state: i.state === "OPEN" ? "opened" : "closed",
-    });
-  }
-  if (a === "issue" && b === "update") {
-    const i = findIssue(s, argv[2]);
-    i.title = opt("--title", "-t") ?? i.title;
-    i.body = opt("--description", "-d") ?? i.body;
-    for (const l of (opt("--label", "-l") ?? "").split(",").filter(Boolean))
-      if (!i.labels.includes(l)) i.labels.push(l);
-    const rm = (opt("--unlabel", "-u") ?? "").split(",").filter(Boolean);
-    i.labels = i.labels.filter((l) => !rm.includes(l));
-    return "";
-  }
-  if (a === "issue" && (b === "close" || b === "reopen")) {
-    findIssue(s, argv[2]).state = b === "close" ? "CLOSED" : "OPEN";
-    return "";
-  }
   return fail(`fake glab: unsupported command: ${argv.slice(0, 3).join(" ")}`, 2);
 }
 
@@ -703,7 +707,9 @@ function gtPr(s: FakeForgeState, pr: FakePr) {
     body: pr.body,
     state: pr.state === "OPEN" ? "open" : "closed",
     merged: pr.state === "MERGED",
-    mergeable: m === "UNKNOWN" ? null : m === "MERGEABLE",
+    draft: pr.draft,
+    // Gitea reports a draft as not mergeable.
+    mergeable: m === "UNKNOWN" ? null : m === "MERGEABLE" && !pr.draft,
     head: { ref: pr.head, sha: sha(s, pr.head) ?? "" },
     base: { ref: pr.base },
   };
@@ -723,7 +729,6 @@ function tea(s: FakeForgeState, argv: string[]): string {
   const [route, query = ""] = path.split("?");
   const q = new URLSearchParams(query);
   const r = route!.replace(/^repos\/[^/]+\/[^/]+/, "repos/R");
-  const html = (kind: string, n: number) => `${HOST}/${s.repo}/${kind}/${n}`;
   let m: RegExpExecArray | null;
   if (r === "user") return JSON.stringify({ login: "fake" });
   if (r === "repos/R") return JSON.stringify({ full_name: s.repo, default_branch: s.defaultBranch });
@@ -752,7 +757,10 @@ function tea(s: FakeForgeState, argv: string[]): string {
   if ((m = /^repos\/R\/pulls\/(\d+)$/.exec(r))) {
     const pr = findPr(s, m[1]);
     if (method === "PATCH") {
-      if (typeof body.title === "string") pr.title = body.title;
+      if (typeof body.title === "string") {
+        pr.title = body.title;
+        pr.draft = /^WIP:/.test(pr.title);
+      }
       if (typeof body.body === "string") pr.body = body.body;
       if (body.state === "closed") closePr(pr);
     }
@@ -798,40 +806,6 @@ function tea(s: FakeForgeState, argv: string[]): string {
     const pr = s.prs.find((p) => String(p.number) === n);
     if (pr) pr.comments.push(String(body.body ?? ""));
     return "{}";
-  }
-  if (r === "repos/R/labels") {
-    s.labels ??= [];
-    if (method === "POST") {
-      s.labels.push(String(body.name));
-      return JSON.stringify({ id: s.labels.length, name: body.name });
-    }
-    return JSON.stringify(s.labels.map((name, i) => ({ id: i + 1, name })));
-  }
-  const labelNames = (ids: unknown) =>
-    ((ids as number[] | undefined) ?? []).map(
-      (id) => (s.labels ?? [])[id - 1] ?? fail(`label ${id} not found`),
-    );
-  if (r === "repos/R/issues" && method === "POST") {
-    const i = createIssue(s, String(body.title ?? ""), String(body.body ?? ""), labelNames(body.labels));
-    return JSON.stringify({ number: i.number, html_url: html("issues", i.number) });
-  }
-  if ((m = /^repos\/R\/issues\/(\d+)$/.exec(r))) {
-    const i = findIssue(s, m[1]);
-    if (method === "PATCH") {
-      if (typeof body.title === "string") i.title = body.title;
-      if (typeof body.body === "string") i.body = body.body;
-      if (body.state === "closed" || body.state === "open")
-        i.state = body.state === "closed" ? "CLOSED" : "OPEN";
-    }
-    return JSON.stringify({
-      number: i.number,
-      html_url: html("issues", i.number),
-      state: i.state.toLowerCase(),
-    });
-  }
-  if ((m = /^repos\/R\/issues\/(\d+)\/labels$/.exec(r)) && method === "PUT") {
-    findIssue(s, m[1]).labels = labelNames(body.labels);
-    return "[]";
   }
   return fail(`fake tea api: unsupported ${method} ${path}`, 2);
 }

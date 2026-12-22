@@ -11,6 +11,7 @@ import { atomicWrite, LAYOUT } from "../ledger/ledger.ts";
 import type { Story } from "../ledger/schemas.ts";
 import { checkBacklog, normalizeStories, planSprint, renderPlan, type BacklogCheck } from "./backlog.ts";
 import { gateStatus } from "./gates.ts";
+import { pullBacklog, startReplanning } from "./tracker.ts";
 import { failureText, runRole, succeeded, type RoleRunResult, type Runtime } from "./runner.ts";
 
 export interface PlanOptions {
@@ -165,6 +166,11 @@ export async function planProject(rt: Runtime, team: Team, opts: PlanOptions = {
       warnings,
     };
   }
+  try {
+    await pullBacklog(ledger, rt.project, team, log);
+  } catch (e) {
+    return { status: "failed", message: `Cannot plan: ${(e as Error).message}`, warnings };
+  }
   const current = ledger.currentSprint();
   if (current && current.status !== "planned") {
     if (opts.redo)
@@ -177,6 +183,7 @@ export async function planProject(rt: Runtime, team: Team, opts: PlanOptions = {
   }
 
   if (!st.designDrafted || opts.redo === "design") {
+    startReplanning(ledger, rt.project);
     clearDir(ledger.path(LAYOUT.epics));
     const err = await design(rt, team, broker, log);
     if (err) return { status: "failed", message: `Design failed: ${err}`, warnings };
@@ -188,6 +195,7 @@ export async function planProject(rt: Runtime, team: Team, opts: PlanOptions = {
     warnings.push("no test command: Mozart cannot check stories' tests (set commands.test)");
 
   if (!st.planReady || opts.redo) {
+    startReplanning(ledger, rt.project);
     clearDir(ledger.path(LAYOUT.stories));
     clearDir(ledger.path(LAYOUT.sprints));
     const { check, error } = await backlog(rt, team, broker, log, broker.backlogTask(teamRoles(team)));

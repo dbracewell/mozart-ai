@@ -261,10 +261,13 @@ While `serve` runs, CLI commands such as `approve` and `answer` are sent to it, 
 | blocked, asking for commands | it wants to run something not allowed yet | `mozart allow S-004` (allows what it asked for) or `mozart allow S-004 chmod` |
 | escalated | it failed its retries or review cycles | `mozart retry S-004 --note "The parser must accept empty files"` |
 | not worth doing | | `mozart cancel S-004` (its dependents won't start) |
+| cancelled, and holding up others | they depend on it | `mozart done S-004 --note "I added the parser by hand in src/parse.ts"` |
 
 The Scrum Master answers questions it can settle from the design before you see them. Budget stops appear in the same list.
 
-After `answer`, `allow` or `retry`, run `mozart run` again. `serve` resumes by itself.
+`mozart done` is for a cancelled story you did yourself or that is not needed after all: it counts as done, and the stories that depend on it can start. Their engineers see your note. If they do need its work, change them instead (`mozart change`).
+
+After `answer`, `allow`, `retry` or `done`, run `mozart run` again. `serve` resumes by itself.
 
 ## 8. See the results
 
@@ -357,10 +360,32 @@ A CI failure goes back to the engineer like a failed test.
 | `merge_method` | `squash`, `merge` or `rebase` |
 | `require_ci: true` | never merge without passing checks |
 | `require_human_pr_review: true` | wait for your approval on each PR |
-| `mirror_issues: true` | keep an issue per story, updated with its status |
-| `mirror_milestones` | with `mirror_issues` on GitHub (default `true`): a milestone per sprint |
+| `draft_prs: true` | open PRs as drafts; Mozart marks each ready once its checks and review passed, then merges it |
 
-**Track the sprint on GitHub:** with `mirror_issues: true`, `mozart plan` creates an issue for each story in the sprint and a milestone named after the sprint (`sprint-01`) that holds them. Each issue's `status:` label and body follow the story, and it closes when the story is done or cancelled. The story's PR and the sprint's promote PR carry `Closes #<issue>`, so the issues are linked to the PRs that closed them (GitHub acts on that keyword only in a PR into the default branch, so a story PR into the integration branch shows as a reference until the promote PR is merged). The milestone closes when the sprint ends, and a story carried over moves to the next sprint's milestone. This goes one way: Mozart's ledger stays the source of truth, and edits you make on GitHub are not read back. GitLab and Gitea get the issues but not the milestones yet.
+To see the sprint on GitHub too, keep the stories in GitHub issues:
+
+### Keep the epics and stories in GitHub issues
+
+Where stories *merge* (`git.provider`) and where they are *tracked* (`tracker.provider`) are separate settings. The tracker is `local` (files in `.mozart/backlog/`, the default) or `github`:
+
+```sh
+mozart init --tracker github            # new project (add --provider github to merge through PRs too)
+mozart config tracker.provider github   # existing project
+mozart tracker check                    # gh works, and what the issues hold
+mozart tracker sync                     # publishes an existing backlog; later, reads your edits at once
+                                        # (in a fresh clone, it brings the backlog back)
+```
+
+With `github`, the issues are the source of the epics and stories:
+
+- **One issue per epic and per story,** labelled `mozart`. The description and acceptance criteria are plain Markdown; a small YAML block under `### Planning` holds the estimate, dependencies, areas and so on. The status is a `status:` label, and each sprint is a milestone (`tracker.milestones`).
+- **Edit the issue to change the story.** Mozart reads the issues through `gh` before it plans, changes or runs a sprint, and reads a story's issue again right before an engineer starts on it, so the agent's prompt has the current text. An edit to a story that has started reaches its engineer as a note.
+- **Close an issue to cancel a story** that has not started.
+- **Issues follow the work.** An issue closes when its story is done or cancelled, and a milestone when its sprint ends; a story carried over moves to the next milestone. When the stories also merge on GitHub, their PRs and the promote PR say `Closes #<issue>` (GitHub acts on that only in a PR into the default branch, so a story PR shows as a reference until the promote PR is merged).
+- **Write a story yourself:** open an issue titled `S-012: ...` in the same format, with the `mozart` label. The next `mozart plan` picks it up. Issues opened by people without write access are ignored, because their text would go into an agent's prompt.
+- **An edit Mozart cannot use** (an unknown dependency, say) is reported and not taken; the issue is left for you to fix.
+
+The files in `.mozart/backlog/stories/` and `epics/` are then only a working copy, which git ignores. They also hold what is not in the issues: attempts, sessions and review results. If git tracked these files before, `mozart tracker check` prints the command that untracks them. Sprints, follow-ups and the event log stay in `.mozart/`. Comments on the issues are not read.
 
 **The promote PR:** at the end of a sprint, Mozart opens it. Merge it yourself on the forge, then click **I've merged it** under Needs you on the dashboard.
 
@@ -393,6 +418,8 @@ Mozart then never stops a run, a story or the sprint for a budget; costs are sti
 ## 12. Shape the team
 
 All of this goes in `.mozart/team.yaml` (doc [03](docs/03-team-and-roles.md)).
+
+**Web search:** every agent can search the web with its harness's own search tool (Claude Code, Codex, OpenCode, Copilot and agy all have one). There is nothing to set up.
 
 **Mix harnesses** within a role. Reviewers on a different harness than the engineers catch different mistakes.
 
@@ -562,7 +589,7 @@ mozart prompt show engineer
 | `.mozart/project.yaml`, `.mozart/team.yaml` | your settings |
 | `.mozart/product/` | vision, features, decisions |
 | `.mozart/design/` | architecture, commands |
-| `.mozart/backlog/` | epics, stories, sprints, follow-ups |
+| `.mozart/backlog/` | epics, stories, sprints, follow-ups (with `tracker.provider: github`, the epics and stories are in GitHub issues and these files are a working copy) |
 | `.mozart/runs/R-*/` | each agent run: prompt, activity, result |
 | `.mozart/events.jsonl` | the event log, append-only |
 | `.mozart/reports/` | PM reports and retros |

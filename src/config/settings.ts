@@ -18,8 +18,7 @@ export type SettingKind =
   | "list"
   | "map"
   /** A list of objects (workflow.post_sprint), set as JSON and checked by the schema. */
-  | "json"
-  | "fixed";
+  | "json";
 
 export interface Setting {
   key: string;
@@ -27,7 +26,7 @@ export interface Setting {
   /** The top-level group: general, git, commands, workflow, budget, ... */
   section: string;
   kind: SettingKind;
-  /** enum: the values; list: the values an element may take, if limited; fixed: the one value. */
+  /** enum: the values; list: the values an element may take, if limited. */
   choices?: string[];
   optional: boolean;
   default: unknown;
@@ -38,7 +37,6 @@ export class ConfigError extends Error {}
 
 const DESCRIPTIONS: Record<string, string> = {
   project: "The project's name, shown in the dashboard and reports.",
-  team: "The team config to use (config/team.<name>.yaml), merged with .mozart/team.yaml.",
   "git.provider": "local: stories merge into the local integration branch. github/gitlab/gitea: through PRs.",
   "git.integration_branch": "Where stories merge; you promote it into main.",
   "git.main_branch": "Your main branch; Mozart never merges into it.",
@@ -52,19 +50,19 @@ const DESCRIPTIONS: Record<string, string> = {
   "git.ci_grace_seconds": "How long to wait for a PR's first check before merging without one.",
   "git.ci_timeout_minutes": "How long to wait for a PR's checks to finish.",
   "git.require_human_pr_review": "Wait for your approval on the forge before merging each story's PR.",
-  "git.draft_prs": "Open story PRs as drafts.",
+  "git.draft_prs": "Open story PRs as drafts; Mozart marks one ready when it is about to merge it.",
   "git.promote_pr": "At sprint end, open a PR from the integration branch to main for you to merge.",
-  "git.mirror_issues": "Keep one forge issue per story, updated as its status changes.",
-  "git.mirror_milestones":
-    "With mirror_issues: a milestone per sprint holding its stories' issues, closed when the sprint ends (GitHub).",
   "git.poll_seconds": "First poll interval for a PR's status (doubles up to 60 s).",
+  "tracker.provider":
+    "Where the epics and stories live. local: files in .mozart/backlog/. github: GitHub issues, through gh.",
+  "tracker.cli": "The CLI to run for the tracker instead of gh.",
+  "tracker.milestones": "A milestone per sprint holding its stories' issues, closed when the sprint ends.",
   "commands.setup": 'Run once in each fresh story worktree, e.g. "npm install".',
   "commands.test": "The test command; a story merges only when it passes.",
   "commands.build": "The build command.",
   "commands.lint": "The lint command.",
   "commands.run": "Starts the product or prints its usage, so agents can check what they wrote.",
   "commands.allow": "Extra command prefixes agents may run, e.g. npx tsc.",
-  "workflow.gates.features_approval": "You always approve the features.",
   "workflow.gates.design_approval": "When the tech design needs your approval.",
   "workflow.gates.sprint_start": "Whether a sprint waits for your approval before it runs.",
   "workflow.dependency_policy":
@@ -86,19 +84,16 @@ const DESCRIPTIONS: Record<string, string> = {
   "budget.per_sprint_usd": "The most one sprint may cost.",
   "budget.per_run_output_tokens":
     "For harnesses that report no cost: stop a run after this many output tokens.",
-  "budget.on_exceeded": "What happens when a budget runs out.",
   "notifications.desktop": "Desktop notifications when something waits on you (sent by mozart serve).",
   "notifications.webhook": "A Slack/Discord-compatible webhook URL to POST notifications to.",
   "notifications.on": "Which events notify you.",
-  "memory.commit_ledger": "Commit the ledger (.mozart) with the project.",
   "memory.brief_max_tokens": "Size cap of the project brief given to agents.",
   "memory.learnings_auto_accept": "Accept the retro's learnings without your review.",
-  "memory.retrieval": "How memory is searched.",
   "memory.mcp": "Give Claude Code, Codex, OpenCode and Copilot runs the mozart-memory MCP server.",
   "execution.isolation":
     "none: agents run on the host. docker: in a container that sees only the story's worktree.",
   "execution.image": "The agent image (built with `mozart image build`).",
-  "execution.harnesses": "Harnesses that run in the container; others stay on the host.",
+  "execution.harnesses": "Harnesses that run in the container (claude-code, codex); others stay on the host.",
   "execution.network": "docker run --network.",
   "execution.claude_token_env": "The env var that holds the Claude Code token (`claude setup-token`).",
   "execution.claude_token_file":
@@ -116,8 +111,8 @@ const RELEVANT: Record<string, (c: ProjectConfig) => boolean> = {
   "git.require_human_pr_review": (c) => c.git.provider !== "local",
   "git.draft_prs": (c) => c.git.provider !== "local",
   "git.promote_pr": (c) => c.git.provider !== "local",
-  "git.mirror_issues": (c) => c.git.provider !== "local",
-  "git.mirror_milestones": (c) => c.git.provider === "github" && c.git.mirror_issues,
+  "tracker.cli": (c) => c.tracker.provider !== "local",
+  "tracker.milestones": (c) => c.tracker.provider !== "local",
   "git.poll_seconds": (c) => c.git.provider !== "local",
   "execution.image": (c) => c.execution.isolation === "docker",
   "execution.harnesses": (c) => c.execution.isolation === "docker",
@@ -163,8 +158,6 @@ function leaf(s: z.ZodType): Pick<Setting, "kind" | "choices"> {
       return { kind: (s as unknown as { isInt?: boolean }).isInt ? "integer" : "number" };
     case "enum":
       return { kind: "enum", choices: (s as unknown as { options: string[] }).options };
-    case "literal":
-      return { kind: "fixed", choices: (d.values ?? []).map(String) };
     case "array": {
       const el = unwrap(d.element!).schema;
       if (defOf(el).type === "object") return { kind: "json" };
@@ -236,8 +229,6 @@ export function parseSettingValue(s: Setting, raw: string): unknown {
     throw new ConfigError(`${s.key}: ${why}`);
   };
   switch (s.kind) {
-    case "fixed":
-      return bad(`is always ${s.choices?.join(" | ")}`);
     case "boolean":
       if (TRUE.includes(v.toLowerCase())) return true;
       if (FALSE.includes(v.toLowerCase())) return false;
@@ -326,8 +317,6 @@ export function describeChoices(s: Setting): string {
   switch (s.kind) {
     case "enum":
       return s.choices!.join(" | ");
-    case "fixed":
-      return `always ${s.choices!.join("")}`;
     case "boolean":
       return "true | false";
     case "list":
@@ -431,6 +420,7 @@ export interface WizardIO {
 const SECTION_TITLES: Record<string, string> = {
   general: "General",
   git: "Git and merging",
+  tracker: "Issue tracker (epics and stories)",
   commands: "Commands",
   workflow: "Workflow and gates",
   budget: "Budgets",
@@ -459,7 +449,7 @@ export async function runConfigWizard(
   );
   io.print("Enter keeps a value, - resets it to its default, ? explains the setting.");
   for (const g of groups) {
-    const settings = projectSettings().filter((s) => s.section === g && s.kind !== "fixed");
+    const settings = projectSettings().filter((s) => s.section === g);
     if (
       !sections &&
       !yes(

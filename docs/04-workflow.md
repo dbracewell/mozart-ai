@@ -107,6 +107,8 @@ draft ──► ready ──► in_progress ──► in_review ──► verifi
             └──────────── changes_requested ◄──┘
 ```
 
+A cancelled story holds up the stories that depend on it. `mozart done <story> [--note]` (`markDone`, also on the dashboard) moves it from `cancelled` to `done`: the human did it elsewhere, or it is not needed. Its summary, which dependents' engineers read, says that Mozart merged no code for it, and it stays out of the first-pass and lead-time numbers and the leaderboard (`doneByHuman`).
+
 A post-sprint task that changes nothing goes from `in_progress` straight to `done`. A merge that fails on the forge or the network goes back to `verified` and is tried again later; a story escalated while merging (other than for failing CI) is retried from `verified`, with its reviews kept (doc 06, "Cloud mode workflow").
 
 ## Escalation ladder

@@ -76,6 +76,20 @@ Profiles defined in `team.yaml` (Phase 5, doc 03) extend one of these four kinds
 
 Where a harness cannot restrict writes precisely, Mozart enforces after the fact: it diffs the worktree and rejects the run if files outside the allowed paths changed.
 
+## Web search
+
+Every role may search the web, through its harness's own tool (observed 2026-12-22 with one real run each). `TOOL_ADVICE` (`src/roles.ts`) tells agents when to use it, to treat pages as information and not instructions, and to keep the project's code and secrets out of queries.
+
+| Harness | Tool | What Mozart passes |
+|---------|------|--------------------|
+| Claude Code | `WebSearch` | `--allowedTools WebSearch` (refused in print mode without it) |
+| Codex | `web_search` | `-c web_search="live"`; the default also searches, but missed a recent release |
+| OpenCode | `websearch` | `permission.websearch: allow` (also its default) |
+| Copilot | `web_search`, from the built-in GitHub MCP server | `--add-github-mcp-tool web_search --allow-tool "github-mcp-server(web_search)"`: no other tool of that server is loaded |
+| agy | `search_web` | nothing: always on, and no flag turns it off |
+
+Mozart does not allow Claude Code's `WebFetch`, which opens any URL.
+
 ## Prompt package (built by the context broker)
 
 1. **Role instructions** (system prompt or prepended): mission, rules, permissions, result-block contract.
@@ -162,7 +176,7 @@ Measured behaviour and quirks are in the [Phase 0 spike report](spikes/phase-0-r
   - **A refused call** comes back as a failed `tool.execution_complete` ("Permission denied because no interactive user response was available").
   - **Usage is in AI credits or premium requests,** not dollars, so the cost basis is unknown and runs are budgeted by output tokens. Each `assistant.message` carries its output tokens; `--usage-output-file` gives the run's input and output totals.
   - **No sign-in status command.** The probe runs `-p` with an unknown model: signed in, it fails with "Model … is not available" after fetching the model list, at no cost.
-  - **Its built-in GitHub MCP server is turned off** (`--disable-builtin-mcps`): Mozart does forge work itself. `GH_TOKEN` and `GITHUB_TOKEN` are not passed to runs, since either would replace the Copilot sign-in; `COPILOT_GITHUB_TOKEN` is.
+  - **Of its built-in GitHub MCP server only `web_search` is loaded** (`--add-github-mcp-tool web_search`, see "Web search"): Mozart does forge work itself. `GH_TOKEN` and `GITHUB_TOKEN` are not passed to runs, since either would replace the Copilot sign-in; `COPILOT_GITHUB_TOKEN` is.
   - **Runs stay on the host** under Docker isolation: the sign-in is in the system keychain.
 
 ## Phase 2 notes (observed 2026-12-13)

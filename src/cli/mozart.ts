@@ -24,16 +24,16 @@ import { renderBoard, renderStatus, statusView } from "../report/views.ts";
 import { forwardToServe, Serve } from "../server/serve.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, type GateName } from "../workflow/gates.ts";
-import { allowStory, answerStory, cancelStory, retryStory } from "../workflow/human.ts";
+import { allowStory, answerStory, cancelStory, markDone, retryStory } from "../workflow/human.ts";
 import { planProject, recheckBacklog } from "../workflow/planning.ts";
-import { mirrorPlan } from "../workflow/mirror.ts";
+import { checkTracker, publishBacklog, pullBacklog, usesTracker } from "../workflow/tracker.ts";
 import {
   changeSprint,
   dropStories,
   ledgerTarget,
   type SprintChangeResult,
 } from "../workflow/sprint-change.ts";
-import { describeEvent, loadContext } from "./runtime.ts";
+import { describeEvent, loadContext, type CliContext } from "./runtime.ts";
 import { initProject } from "../init.ts";
 import { DEFAULT_IMAGE, loadProjectConfig, parseProjectConfig } from "../config/project.ts";
 import {
@@ -71,7 +71,8 @@ program
   .option("--cwd <dir>", "project directory", ".")
   .option("--test-command <cmd>", "the project's test command (detected if omitted)")
   .option("--provider <id>", "where stories merge: local | github | gitlab | gitea", "")
-  .action(async (o: { cwd: string; testCommand?: string; provider: string }) => {
+  .option("--tracker <id>", "where epics and stories live: local | github (issues)", "")
+  .action(async (o: { cwd: string; testCommand?: string; provider: string; tracker: string }) => {
     const providers = ["local", "github", "gitlab", "gitea"] as const;
     const provider = providers.find((p) => p === o.provider);
     if (o.provider && !provider) {
@@ -79,8 +80,14 @@ program
       process.exitCode = 2;
       return;
     }
+    const tracker = (["local", "github"] as const).find((t) => t === o.tracker);
+    if (o.tracker && !tracker) {
+      console.error("--tracker must be one of local, github");
+      process.exitCode = 2;
+      return;
+    }
     const repo = resolve(o.cwd);
-    const res = await initProject(repo, { testCommand: o.testCommand, provider });
+    const res = await initProject(repo, { testCommand: o.testCommand, provider, tracker });
     console.log(
       res.created ? `Initialized Mozart for ${res.config.project}.` : "Mozart is already set up here.",
     );
@@ -90,6 +97,11 @@ program
       const check = await checkRemote(repo, res.config);
       for (const l of check.lines) console.log(`- ${l}`);
       if (!check.ok) console.log("Fix the problems above, then `mozart remote check`.");
+    }
+    if (res.config.tracker.provider !== "local") {
+      const check = await checkTracker(new Ledger(repo), res.config);
+      for (const l of check.lines) console.log(`- ${l}`);
+      if (!check.ok) console.log("Fix the problems above, then `mozart tracker check`.");
     }
     if (res.created) console.log("Next: `mozart chat pm` to define the product.");
   });
@@ -105,6 +117,37 @@ program
     const check = await checkRemote(repo, loadProjectConfig(repo));
     for (const l of check.lines) console.log(l);
     if (!check.ok) process.exitCode = 1;
+  });
+
+const tracker = program
+  .command("tracker")
+  .description("where the epics and stories live (tracker.provider: local or github)");
+tracker
+  .command("check")
+  .description("check the tracker's CLI and what it holds")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const { ledger, project } = await loadContext(resolve(o.cwd));
+    const check = await checkTracker(ledger, project);
+    for (const l of check.lines) console.log(l);
+    if (!check.ok) process.exitCode = 1;
+  });
+tracker
+  .command("sync")
+  .description("read edits made to the GitHub issues, and write what is not on GitHub yet")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (o: { cwd: string }) => {
+    const ctx = await loadContext(resolve(o.cwd));
+    if (!usesTracker(ctx.project))
+      throw new Error(
+        "tracker.provider is local: nothing to sync (`mozart config tracker.provider github` moves the backlog to GitHub issues)",
+      );
+    if (await served(ctx.ledger, "tracker-sync", {})) return;
+    await withLock(ctx.ledger, "tracker sync", async () => {
+      await pullBacklog(ctx.ledger, ctx.project, ctx.team, (l) => console.log(l));
+      if (await publish(ctx)) console.log("The issues and Mozart agree.");
+      else process.exitCode = 1;
+    });
   });
 
 const team = program
@@ -434,6 +477,7 @@ program
     }
     ctx.ledger.acquireLock("plan");
     try {
+      if (o.check) await pullBacklog(ctx.ledger, ctx.project, ctx.team, (l) => console.log(l));
       const res = o.check
         ? recheckBacklog(ctx.rt, ctx.team)
         : await planProject(ctx.rt, ctx.team, {
@@ -444,7 +488,7 @@ program
       for (const w of res.warnings) console.log(`warning: ${w}`);
       console.log(res.message);
       if (res.status === "failed") process.exitCode = 1;
-      else await mirrorPlan(ctx.ledger, ctx.project, (l) => console.log(l));
+      else await publish(ctx);
     } finally {
       ctx.ledger.releaseLock();
     }
@@ -503,7 +547,7 @@ program
         show(res);
         changed ||= res.status === "changed";
       }
-      if (changed) await mirrorPlan(ctx.ledger, ctx.project, (l) => console.log(l));
+      if (changed) await publish(ctx);
     } finally {
       ctx.ledger.releaseLock();
     }
@@ -548,9 +592,12 @@ program
   .argument("<answer>", "your answer")
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, answer: string, o: { cwd: string }) => {
-    const { ledger } = await loadContext(resolve(o.cwd));
-    if (await served(ledger, "answer", { story: id, answer })) return;
-    withLock(ledger, "answer", () => console.log(answerStory(ledger, id, answer)));
+    const ctx = await loadContext(resolve(o.cwd));
+    if (await served(ctx.ledger, "answer", { story: id, answer })) return;
+    await withLock(ctx.ledger, "answer", async () => {
+      console.log(answerStory(ctx.ledger, id, answer));
+      await publishStatus(ctx);
+    });
   });
 
 program
@@ -560,30 +607,41 @@ program
   .option("--note <text>", "guidance for the next attempt")
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, o: { cwd: string; note?: string }) => {
-    const { ledger } = await loadContext(resolve(o.cwd));
-    if (await served(ledger, "retry", { story: id, note: o.note })) return;
-    ledger.acquireLock("retry");
-    try {
-      console.log(await retryStory(ledger, id, o.note));
-    } finally {
-      ledger.releaseLock();
-    }
+    const ctx = await loadContext(resolve(o.cwd));
+    if (await served(ctx.ledger, "retry", { story: id, note: o.note })) return;
+    await withLock(ctx.ledger, "retry", async () => {
+      console.log(await retryStory(ctx.ledger, id, o.note));
+      await publishStatus(ctx);
+    });
   });
 
 program
   .command("cancel")
-  .description("cancel a story (its dependents will not start)")
+  .description("cancel a story (its dependents will not start, unless you mark it done)")
   .argument("<story>", "story id")
   .option("--cwd <dir>", "project directory", ".")
   .action(async (id: string, o: { cwd: string }) => {
-    const { ledger, project } = await loadContext(resolve(o.cwd));
-    if (await served(ledger, "cancel", { story: id })) return;
-    ledger.acquireLock("cancel");
-    try {
-      console.log(await cancelStory(ledger, project, id));
-    } finally {
-      ledger.releaseLock();
-    }
+    const ctx = await loadContext(resolve(o.cwd));
+    if (await served(ctx.ledger, "cancel", { story: id })) return;
+    await withLock(ctx.ledger, "cancel", async () => {
+      console.log(await cancelStory(ctx.ledger, ctx.project, id));
+      await publishStatus(ctx);
+    });
+  });
+
+program
+  .command("done")
+  .description("mark a cancelled story done, so the stories that depend on it can start")
+  .argument("<story>", "story id")
+  .option("--note <text>", "what the engineers of those stories should know, e.g. where you did it")
+  .option("--cwd <dir>", "project directory", ".")
+  .action(async (id: string, o: { cwd: string; note?: string }) => {
+    const ctx = await loadContext(resolve(o.cwd));
+    if (await served(ctx.ledger, "done", { story: id, note: o.note })) return;
+    await withLock(ctx.ledger, "done", async () => {
+      console.log(markDone(ctx.ledger, id, o.note));
+      await publishStatus(ctx);
+    });
   });
 
 program
@@ -781,7 +839,7 @@ program
       o: { unset?: boolean; wizard?: boolean; section?: string; json?: boolean; cwd: string },
     ) => {
       const repo = resolve(o.cwd);
-      const cfg = loadProjectConfig(repo);
+      const cfg = loadProjectConfig(repo, (w) => console.error(`warning: ${w}`));
       const restartNote = (): void => {
         const held = new Ledger(repo).lockOwner();
         if (held)
@@ -967,10 +1025,20 @@ async function served(ledger: Ledger, command: string, body: Record<string, unkn
   return true;
 }
 
-function withLock(ledger: Ledger, command: string, fn: () => void): void {
+/** Writes the backlog to the issue tracker (nothing to do for a local one). */
+function publish(ctx: CliContext): Promise<boolean> {
+  return publishBacklog(ctx.ledger, ctx.project, ctx.team, (l) => console.log(l));
+}
+
+/** After a command changed a story's status: the tracker shows it. */
+async function publishStatus(ctx: CliContext): Promise<void> {
+  if (usesTracker(ctx.project)) await publish(ctx);
+}
+
+async function withLock(ledger: Ledger, command: string, fn: () => void | Promise<void>): Promise<void> {
   ledger.acquireLock(command);
   try {
-    fn();
+    await fn();
   } finally {
     ledger.releaseLock();
   }

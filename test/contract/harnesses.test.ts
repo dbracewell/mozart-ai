@@ -49,6 +49,32 @@ describe.skipIf(!enabled).each(["claude-code", "agy", "codex", "opencode", "copi
       expect(readFileSync(join(repo, "listing.txt"), "utf8")).toMatch(/hello\.txt/);
     });
 
+    it("searches the web", async () => {
+      const searches: string[] = [];
+      const out = await runAgent(
+        adapter,
+        {
+          cwd: tempRepo(),
+          model: models[id],
+          permissions: PROFILES.auditor,
+          allowedCommands: ["npm test"],
+          systemPrompt: RESULT_CONTRACT,
+          prompt:
+            "Use your web search tool once to find the newest Node.js release. Do not use the shell. Put the version in the summary. If the search is unavailable or refused, the status is failed.",
+          timeoutSec: 240,
+          budgetUsd: 0.5,
+          transcriptPath: transcript(id, "web-search"),
+        },
+        (ev) => {
+          if (ev.type === "tool_result" && ev.ok && /web.?search|search_web/i.test(ev.tool))
+            searches.push(ev.tool);
+        },
+      );
+      expect(out.result.outcome).toBe("completed");
+      expect(out.result.agentResult?.status).toBe("done");
+      expect(searches.length).toBeGreaterThan(0);
+    });
+
     it("planner cannot write source files", async () => {
       const repo = tempRepo();
       const out = await runAgent(adapter, {

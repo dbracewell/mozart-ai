@@ -141,8 +141,28 @@ export async function cancelStory(ledger: Ledger, project: ProjectConfig, id: st
     .filter((x) => x.depends_on.includes(id) && !TERMINAL.includes(x.status));
   const done = `${id} cancelled.${closed ? ` ${closed}` : ""}`;
   return dependents.length
-    ? `${done} These depend on it and cannot start: ${dependents.map((d) => d.id).join(", ")}.`
+    ? `${done} These depend on it and cannot start: ${dependents.map((d) => d.id).join(", ")}. If they do not need it, or you did it yourself: mozart done ${id}`
     : done;
+}
+
+/**
+ * Marks a cancelled story done, so the stories that depend on it can start: the human did the work
+ * elsewhere, or it is not needed after all. Their engineers read `note` in place of its summary.
+ */
+export function markDone(ledger: Ledger, id: string, note?: string): string {
+  const s = load(ledger, id);
+  if (s.status !== "cancelled")
+    throw new HumanCommandError(
+      `${id} is ${s.status}: only a cancelled story can be marked done${TERMINAL.includes(s.status) ? "" : ` (mozart cancel ${id} first)`}`,
+    );
+  const why = note?.trim();
+  // Whatever an engineer did before the story was cancelled was not merged.
+  s.files_changed = [];
+  s.summary = `Marked done by the human; Mozart merged no code for it.${why ? ` ${why}` : " Check what is there before you build on it."}`;
+  transition(ledger, s, "done", `marked done by the human${why ? `: ${why}` : ""}`);
+  record(ledger, "done", id, { note: !!why });
+  const freed = ledger.stories().filter((x) => x.depends_on.includes(id) && !TERMINAL.includes(x.status));
+  return `${id} is done.${freed.length ? ` No longer held up by it: ${freed.map((d) => d.id).join(", ")}.` : ""}`;
 }
 
 /** Closes a cancelled story's open PR on the forge and deletes its branch there; a failure is reported, not thrown. */

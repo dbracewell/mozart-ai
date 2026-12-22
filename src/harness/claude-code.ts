@@ -257,7 +257,8 @@ export function claudeArgs(req: RunRequest): string[] {
       req.permissions,
       req.allowedCommands,
       req.cwd,
-      req.mcpConfig ? [`mcp__${MCP_SERVER_NAME}`] : [],
+      // Searches only: WebFetch, which could send data to any URL, stays denied.
+      ["WebSearch", ...(req.mcpConfig ? [`mcp__${MCP_SERVER_NAME}`] : [])],
     ),
   ];
   // Only Mozart's server: the user's own MCP servers stay out of agent runs.

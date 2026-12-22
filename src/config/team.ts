@@ -31,8 +31,6 @@ const RoleConfig = z.object({
   description: z.string().optional(),
   max_concurrent: z.number().int().positive().optional(),
   agents: z.array(AgentOverride).optional(),
-  talks_to_human: z.boolean().optional(),
-  tools: z.array(z.string()).optional(),
 });
 
 export const TeamConfigSchema = z.object({

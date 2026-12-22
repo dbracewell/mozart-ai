@@ -1,15 +1,15 @@
-# .mozart/project.yaml (illustrative)
+# .mozart/project.yaml: every setting, at its default unless the comment says otherwise. `mozart init`
+# writes this file; `mozart config` lists and changes the settings, and explains each one.
 version: 1
-project: todo-api
-team: default                    # or a path to a team file
+project: todo-api                # the name shown in the dashboard and reports
 
 git:
-  provider: local                # local | github | gitlab | gitea
+  provider: local                # local | github | gitlab | gitea: where stories merge
   integration_branch: mozart/integration
   main_branch: main
   branch_prefix: mozart/
   delete_merged_branches: true
-  # For a forge (Phase 3): the repository must exist and `remote` must point at it; the CLI (gh, glab,
+  # The rest is for a forge: the repository must exist and `remote` must point at it; the CLI (gh, glab,
   # tea) must be signed in. `mozart remote check` verifies both and pushes the integration branch.
   remote: origin
   # cli: gh                      # the forge CLI to run (default gh / glab / tea)
@@ -17,26 +17,41 @@ git:
   require_ci: false              # true: never merge without passing checks
   ci_grace_seconds: 90           # with require_ci false: merge a PR that has no checks after this
   ci_timeout_minutes: 30         # checks still pending after this: escalate the story
-  require_human_pr_review: false # D6: wait for a human approval on the forge
-  draft_prs: false
+  require_human_pr_review: false # wait for a human approval on the forge
+  draft_prs: false               # true: open PRs as drafts, marked ready once checks and review passed
   promote_pr: true               # at sprint end, open integration -> main for the human to merge
-  mirror_issues: false           # one-way: an issue per story, updated with its status
-  mirror_milestones: true        # with mirror_issues (GitHub): a milestone per sprint holding its issues
   poll_seconds: 10               # first PR status poll; doubles up to 60 s
 
+# Where the epics and stories live; independent of git.provider.
+tracker:
+  provider: local                # local: files in .mozart/backlog/ | github: GitHub issues, through gh
+  # cli: gh                      # the CLI to run for the tracker
+  milestones: true               # a milestone per sprint holding its stories' issues
+
+# Commands Mozart runs itself, and lets agents run. (The defaults are empty.)
+commands:
+  setup: npm install             # once in each fresh story worktree
+  test: npm test                 # a story merges only when this passes
+  build: npm run build
+  lint: npm run lint
+  run: node bin/todo.js          # starts the product or prints its usage
+  allow: [npx tsc]               # extra command prefixes agents may run
+
 workflow:
-  gates:
-    features_approval: required  # G1
-    design_approval: high_risk   # G2: always | high_risk | never
-    sprint_start: required       # G3: required | auto
-  dependency_policy: after_merge # after_merge | after_done (stacked)
-  max_story_points: 5
-  max_retries: 2
-  max_review_cycles: 2
-  test_command: npm test
-  # Tasks run once every story of a sprint is finished, before the retro. Each becomes a story for
-  # its role (one that can implement: tech_writer, engineer, devops...), is told what the sprint
-  # merged, and is reviewed and merged like any other. One that finds nothing to change just ends.
+  gates:                         # you always approve the features
+    design_approval: high_risk   # always | high_risk | never
+    sprint_start: required       # required | auto
+  dependency_policy: after_merge # after_merge | after_done (stacked branches)
+  max_story_points: 5            # the largest story the Scrum Master may plan
+  sprint_points: 40              # points one sprint takes; the rest waits for the next
+  max_retries: 2                 # failed attempts before a story escalates
+  max_review_cycles: 2           # review rounds before a story escalates
+  max_backlog_repairs: 2         # repair rounds for an invalid backlog before `mozart plan` gives up
+  test_timeout_minutes: 10
+  retro: true                    # the Scrum Master's retro at sprint end
+  # Tasks run once every story of a sprint is finished, before the retro (default: none). Each becomes a
+  # story for its role (one that can implement: tech_writer, engineer, devops...), is told what the
+  # sprint merged, and is reviewed and merged like any other. One that finds nothing to change just ends.
   post_sprint:
     - role: tech_writer          # turn the role on in team.yaml: tech_writer: { count: 1 }
       title: Update the documentation
@@ -46,19 +61,30 @@ workflow:
       # acceptance_criteria: [...]
       # always: false            # true: run it even when the sprint merged nothing
 
+# A run or story over its budget is stopped and escalated; over the sprint's, no new runs start.
 budget:
-  enforce: true          # false: no budget stops at all (e.g. on subscriptions); costs are still recorded
-  per_run_usd: 2.00
-  per_story_usd: 6.00
-  per_sprint_usd: 40.00
-  on_exceeded: pause_and_escalate
+  enforce: true                  # false: no budget stops at all (e.g. on subscriptions); costs are still recorded
+  per_run_usd: 2
+  per_kind: { pm: 4, design: 4 } # overrides per_run_usd for some run kinds
+  per_story_usd: 6
+  per_sprint_usd: 40
+  per_run_output_tokens: 60000   # for harnesses that report no cost
+
+# Sent by `mozart serve`.
+notifications:
+  desktop: true
+  # webhook: https://hooks.slack.com/services/...   # Slack- or Discord-compatible
+  on: [gate, needs_human, budget, sprint_done, report]
 
 memory:
-  commit_ledger: true
-  brief_max_tokens: 2000
-  learnings_auto_accept: false
-  retrieval: fts                 # fts | embeddings
+  brief_max_tokens: 2000         # size cap of the project brief given to agents
+  learnings_auto_accept: false   # true: accept the retro's learnings without your review
+  mcp: true                      # give agents the mozart-memory MCP server
 
-reporting:
-  pm_report_on: [sprint_end, milestone, escalation]
-  dashboard_port: 4173
+execution:
+  isolation: none                # none: agents run on the host | docker: in a container with only the worktree
+  image: mozart-agent:1          # built with `mozart image build`
+  harnesses: [claude-code, codex] # the ones that run in the container; no other harness can
+  network: bridge                # docker run --network
+  claude_token_env: CLAUDE_CODE_OAUTH_TOKEN   # holds the token from `claude setup-token`
+  # claude_token_file: /path/to/token         # default: ~/.config/mozart/claude-token

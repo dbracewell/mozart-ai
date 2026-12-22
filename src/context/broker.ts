@@ -226,6 +226,9 @@ export class ContextBroker {
     const epic = this.epic(story.epic);
     return join2([
       `# Story ${story.id}: ${story.title}`,
+      this.project.tracker.provider === "github" && story.issue
+        ? `GitHub issue #${story.issue.number}. Its current text is below.`
+        : "",
       epic ? `Epic ${epic.id}: ${epic.title}` : "",
       section("Description", story.description),
       section("Acceptance criteria", story.acceptance_criteria.map((a) => `- ${a}`).join("\n")),

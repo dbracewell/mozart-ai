@@ -1,5 +1,6 @@
 // Metrics computed from the ledger (docs/07-visualization-reporting.md, "Metrics (computed, not
 // generated)"). Reports and status views show these numbers; agents only write narrative around them.
+import { doneByHuman } from "../workflow/story-machine.ts";
 import { LedgerIndex } from "../ledger/index.ts";
 import type { Ledger } from "../ledger/ledger.ts";
 import {
@@ -271,10 +272,12 @@ export function computeMetrics(ledger: Ledger): Metrics {
     (r) => [Date.parse(r.started_at), Date.parse(r.finished_at!)] as [number, number],
   );
   const events = ledger.events();
-  const leads = done.map(leadTime).filter((x): x is number => x !== undefined);
+  // A story the human marked done says nothing about the agents.
+  const byAgents = done.filter((s) => !doneByHuman(s));
+  const leads = byAgents.map(leadTime).filter((x): x is number => x !== undefined);
   // From the status history, which is append-only (`mozart retry` clears attempts and review cycles).
   const entered = (st: Story, to: StoryStatus) => st.history.filter((h) => h.to === to).length;
-  const firstPass = done.filter(
+  const firstPass = byAgents.filter(
     (st) => !entered(st, "failed") && !entered(st, "changes_requested") && !entered(st, "escalated"),
   );
 
@@ -294,7 +297,7 @@ export function computeMetrics(ledger: Ledger): Metrics {
     pointsDone: done.reduce((n, s) => n + s.estimate, 0),
     pointsTotal: inSprint.reduce((n, s) => n + s.estimate, 0),
     medianLeadTimeMs: median(leads),
-    firstPassRate: done.length ? firstPass.length / done.length : undefined,
+    firstPassRate: byAgents.length ? firstPass.length / byAgents.length : undefined,
     failedAttempts: inSprint.reduce((n, st) => n + entered(st, "failed"), 0),
     escalations: inSprint.reduce((n, st) => n + entered(st, "escalated"), 0),
     reviewCycles: inSprint.reduce((n, st) => n + entered(st, "changes_requested"), 0),

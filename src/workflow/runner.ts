@@ -233,7 +233,7 @@ async function isolation(
   cwd: string,
 ): Promise<Isolation | undefined> {
   const ex = rt.project.execution;
-  if (ex.isolation !== "docker" || !ex.harnesses.includes(harness)) return undefined;
+  if (ex.isolation !== "docker" || !(ex.harnesses as string[]).includes(harness)) return undefined;
   // Isolation is per story worktree: planning and triage runs work in the main repository, where they
   // write the ledger, and stay on the host.
   if (resolve(cwd) === resolve(rt.ledger.repo)) return undefined;

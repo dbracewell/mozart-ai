@@ -13,7 +13,6 @@ import type {
   CheckState,
   Exec,
   GitProvider,
-  IssueInput,
   MergeMethod,
   OpenChangeRequest,
   ProbeResult,
@@ -21,8 +20,12 @@ import type {
 } from "./types.ts";
 import { readFileSync } from "node:fs";
 
+/** The title prefixes that make a Gitea PR a draft. */
+const DRAFT_TITLE = /^\s*(WIP:|\[WIP\])\s*/i;
+
 export interface GtPr {
   number: number;
+  title?: string;
   html_url: string;
   state: string;
   merged?: boolean;
@@ -63,6 +66,7 @@ export function gtReviewState(reviews: GtReview[]): ReviewState {
 }
 
 export function parseGtPr(pr: GtPr, status: GtStatus = {}, reviews: GtReview[] = []): ChangeRequest {
+  const draft = !!pr.draft || DRAFT_TITLE.test(pr.title ?? "");
   const checks: Check[] = (status.statuses ?? []).map((s) => ({
     name: s.context,
     state: gtStatusState(s.status),
@@ -72,12 +76,13 @@ export function parseGtPr(pr: GtPr, status: GtStatus = {}, reviews: GtReview[] =
     number: pr.number,
     url: pr.html_url,
     state: pr.merged ? "merged" : pr.state === "open" ? "open" : "closed",
-    mergeable: pr.mergeable === true ? "yes" : pr.mergeable === false ? "no" : "unknown",
+    // Gitea calls no draft mergeable, so only a ready PR tells of a conflict.
+    mergeable: pr.mergeable === true ? "yes" : pr.mergeable === false && !draft ? "no" : "unknown",
     review: gtReviewState(reviews),
     head: pr.head.ref,
     base: pr.base.ref,
     headSha: pr.head.sha,
-    draft: !!pr.draft,
+    draft,
     checks,
     rollup: rollup(checks),
   };
@@ -231,42 +236,13 @@ export class GiteaProvider implements GitProvider {
     await this.api("PATCH", `${await this.base()}/pulls/${n}`, { state: "closed" });
   }
 
+  async markReady(n: number): Promise<void> {
+    const path = `${await this.base()}/pulls/${n}`;
+    const { title = "" } = await this.api<GtPr>("GET", path);
+    await this.api("PATCH", path, { title: title.replace(DRAFT_TITLE, "") });
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     await this.api("POST", `${await this.base()}/pulls/${n}/merge`, { Do: method });
-  }
-
-  private async labelIds(names: string[]): Promise<number[]> {
-    const b = await this.base();
-    const have = (await this.api<{ id: number; name: string }[]>("GET", `${b}/labels?limit=100`)) ?? [];
-    const ids: number[] = [];
-    for (const name of names) {
-      let l = have.find((x) => x.name === name);
-      if (!l) {
-        l = await this.api<{ id: number; name: string }>("POST", `${b}/labels`, { name, color: "#8a8a8a" });
-        have.push(l);
-      }
-      ids.push(l.id);
-    }
-    return ids;
-  }
-
-  async createIssue(o: IssueInput): Promise<{ number: number; url: string }> {
-    const i = await this.api<{ number: number; html_url: string }>("POST", `${await this.base()}/issues`, {
-      title: o.title,
-      body: readFileSync(o.bodyFile, "utf8"),
-      labels: await this.labelIds(o.labels),
-    });
-    if (o.closed) await this.api("PATCH", `${await this.base()}/issues/${i.number}`, { state: "closed" });
-    return { number: i.number, url: i.html_url };
-  }
-
-  async updateIssue(n: number, o: IssueInput): Promise<void> {
-    const b = await this.base();
-    await this.api("PATCH", `${b}/issues/${n}`, {
-      title: o.title,
-      body: readFileSync(o.bodyFile, "utf8"),
-      state: o.closed ? "closed" : "open",
-    });
-    await this.api("PUT", `${b}/issues/${n}/labels`, { labels: await this.labelIds(o.labels) });
   }
 }

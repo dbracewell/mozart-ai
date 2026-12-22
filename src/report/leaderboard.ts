@@ -2,6 +2,7 @@
 // (doc 07, "Leaderboard"; doc 09, Phase 5). Numbers only, with their sample size: a row with few
 // samples says so instead of ranking.
 export { armMatches } from "../config/team.ts";
+import { doneByHuman } from "../workflow/story-machine.ts";
 import type { Ledger } from "../ledger/ledger.ts";
 import type { RunRecord, Story, StoryStatus } from "../ledger/schemas.ts";
 
@@ -83,6 +84,7 @@ export interface ExperimentSpec {
 }
 
 const DONE: StoryStatus[] = ["done", "merged"];
+const finishedByAgent = (s: Story) => DONE.includes(s.status) && !doneByHuman(s);
 
 function keyOf(r: RunRecord): string {
   return `${r.role}|${r.harness}|${r.model ?? ""}`;
@@ -144,7 +146,7 @@ function group<T>(xs: T[], key: (x: T) => string): Map<string, T[]> {
 }
 
 function storyStats(stories: Story[]) {
-  const done = stories.filter((s) => DONE.includes(s.status));
+  const done = stories.filter((s) => finishedByAgent(s));
   return {
     stories: stories.length,
     done: done.length,

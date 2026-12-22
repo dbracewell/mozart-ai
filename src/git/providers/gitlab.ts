@@ -12,7 +12,6 @@ import type {
   CheckState,
   Exec,
   GitProvider,
-  IssueInput,
   MergeMethod,
   OpenChangeRequest,
   ProbeResult,
@@ -236,55 +235,15 @@ export class GitLabProvider implements GitProvider {
     await this.glab(["mr", "close", String(n)]);
   }
 
+  async markReady(n: number): Promise<void> {
+    await this.glab(["mr", "update", String(n), "--ready"]);
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     const argv = ["mr", "merge", String(n), "--yes"];
     if (method === "squash") argv.push("--squash");
     if (method === "rebase") argv.push("--rebase");
     await this.glab(argv);
-  }
-
-  async createIssue(o: IssueInput): Promise<{ number: number; url: string }> {
-    const argv = [
-      "issue",
-      "create",
-      "--title",
-      o.title,
-      "--description",
-      readFileSync(o.bodyFile, "utf8"),
-      "--yes",
-    ];
-    if (o.labels.length) argv.push("--label", o.labels.join(","));
-    const url =
-      (await this.glab(argv))
-        .trim()
-        .split(/\s+/)
-        .find((w) => /\/issues\/\d+/.test(w)) ?? "";
-    return { number: Number(/\/issues\/(\d+)/.exec(url)?.[1] ?? 0), url };
-  }
-
-  async updateIssue(n: number, o: IssueInput): Promise<void> {
-    const view = JSON.parse(await this.glab(["issue", "view", String(n), "-F", "json"])) as {
-      labels?: string[];
-      state?: string;
-    };
-    const have = view.labels ?? [];
-    const argv = [
-      "issue",
-      "update",
-      String(n),
-      "--title",
-      o.title,
-      "--description",
-      readFileSync(o.bodyFile, "utf8"),
-    ];
-    const add = o.labels.filter((l) => !have.includes(l));
-    const remove = have.filter((l) => !o.labels.includes(l) && l.startsWith("status:"));
-    if (add.length) argv.push("--label", add.join(","));
-    if (remove.length) argv.push("--unlabel", remove.join(","));
-    await this.glab(argv);
-    const open = view.state === "opened";
-    if (o.closed && open) await this.glab(["issue", "close", String(n)]);
-    if (!o.closed && !open) await this.glab(["issue", "reopen", String(n)]);
   }
 }
 

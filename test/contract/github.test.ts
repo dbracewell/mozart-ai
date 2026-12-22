@@ -73,7 +73,7 @@ describe.skipIf(!enabled)("github contract", () => {
         gh.createIssue({ ...input, bodyFile }),
       );
       await withBodyFile("Closed by the contract test.", (bodyFile) =>
-        gh.updateIssue(issue.number, { ...input, bodyFile, closed: true }),
+        gh.editIssue(issue.number, { ...input, bodyFile, closed: true }),
       );
       const view = JSON.parse(
         execFileSync("gh", ["issue", "view", String(issue.number), "--json", "milestone,state"], {

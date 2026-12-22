@@ -7,7 +7,10 @@ import type {
   ChecksRollup,
   Exec,
   GitProvider,
+  Issue,
+  IssueEdit,
   IssueInput,
+  IssueStore,
   MergeMethod,
   Milestone,
   MilestoneInput,
@@ -117,7 +120,7 @@ export function versionWarning(
   return undefined;
 }
 
-export class GitHubProvider implements GitProvider {
+export class GitHubProvider implements GitProvider, IssueStore {
   readonly id = "github" as const;
   private readonly exec: Exec;
   private readonly repo: string;
@@ -273,6 +276,10 @@ export class GitHubProvider implements GitProvider {
     await this.gh(["pr", "close", String(n)]);
   }
 
+  async markReady(n: number): Promise<void> {
+    await this.gh(["pr", "ready", String(n)]);
+  }
+
   async merge(n: number, method: MergeMethod): Promise<void> {
     // Not --delete-branch: gh would also delete and switch local branches, which the worktrees use.
     await this.gh(["pr", "merge", String(n), `--${method}`]);
@@ -297,22 +304,49 @@ export class GitHubProvider implements GitProvider {
     return { number: Number(/\/issues\/(\d+)/.exec(url)?.[1] ?? 0), url };
   }
 
-  async updateIssue(n: number, o: IssueInput): Promise<void> {
+  // Read through the REST API: `gh issue list` leaves out the author's association with the repository.
+  async listIssues(label: string): Promise<Issue[]> {
+    const out: Issue[] = [];
+    for (let page = 1; ; page++) {
+      const batch = JSON.parse(
+        await this.gh([
+          "api",
+          `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=all&sort=created&direction=asc&per_page=100&page=${page}`,
+        ]),
+      ) as GhIssue[];
+      out.push(...batch.filter((i) => !i.pull_request).map(toIssue));
+      if (batch.length < 100) return out;
+    }
+  }
+
+  async getIssue(n: number): Promise<Issue> {
+    return toIssue(JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/issues/${n}`])) as GhIssue);
+  }
+
+  async editIssue(n: number, o: IssueEdit): Promise<void> {
     const view = JSON.parse(await this.gh(["issue", "view", String(n), "--json", "labels,state"])) as {
       labels?: { name: string }[];
       state?: string;
     };
-    await this.ensureLabels(o.labels);
-    const have = new Set((view.labels ?? []).map((l) => l.name));
-    const argv = ["issue", "edit", String(n), "--title", o.title, "--body-file", o.bodyFile];
-    for (const l of o.labels.filter((l) => !have.has(l))) argv.push("--add-label", l);
-    for (const l of [...have].filter((l) => !o.labels.includes(l) && l.startsWith("status:")))
-      argv.push("--remove-label", l);
+    const argv = ["issue", "edit", String(n)];
+    if (o.title !== undefined) argv.push("--title", o.title);
+    if (o.bodyFile) argv.push("--body-file", o.bodyFile);
+    if (o.labels) {
+      const labels = o.labels;
+      await this.ensureLabels(labels);
+      const have = new Set((view.labels ?? []).map((l) => l.name));
+      for (const l of labels.filter((l) => !have.has(l))) argv.push("--add-label", l);
+      // Only Mozart's own labels go: a status or an epic the story no longer has.
+      for (const l of [...have].filter((l) => !labels.includes(l) && /^(status:|E-\d+$)/.test(l)))
+        argv.push("--remove-label", l);
+    }
     if (o.milestone) argv.push("--milestone", o.milestone);
-    await this.gh(argv);
+    else if (o.noMilestone) argv.push("--remove-milestone");
+    if (argv.length > 3) await this.gh(argv);
     const open = view.state !== "CLOSED";
-    if (o.closed && open) await this.gh(["issue", "close", String(n)]);
-    if (!o.closed && !open) await this.gh(["issue", "reopen", String(n)]);
+    if (o.closed && open)
+      await this.gh(["issue", "close", String(n), ...(o.notPlanned ? ["--reason", "not planned"] : [])]);
+    if (o.closed === false && !open) await this.gh(["issue", "reopen", String(n)]);
   }
 
   // Milestones have no gh subcommand: the REST API through `gh api`, the description read from a file.
@@ -336,6 +370,29 @@ export class GitHubProvider implements GitProvider {
     await this.gh(argv);
   }
 }
+
+interface GhIssue {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  state: string;
+  state_reason?: string | null;
+  labels: (string | { name: string })[];
+  author_association?: string;
+  pull_request?: unknown;
+}
+
+const toIssue = (i: GhIssue): Issue => ({
+  number: i.number,
+  url: i.html_url,
+  title: i.title,
+  body: i.body ?? "",
+  labels: i.labels.map((l) => (typeof l === "string" ? l : l.name)),
+  open: i.state !== "closed",
+  notPlanned: i.state_reason === "not_planned",
+  trusted: ["OWNER", "MEMBER", "COLLABORATOR"].includes(i.author_association ?? ""),
+});
 
 interface GhMilestone {
   number: number;

@@ -1,82 +1,56 @@
-# Mozart default team, annotated. The shipped default is config/team.default.yaml;
-# a project's .mozart/team.yaml is deep-merged over it (D2: Claude Code + agy).
+# .mozart/team.yaml: an annotated example. It is merged over the built-in team (config/team.default.yaml),
+# so a real one holds only what it changes. `mozart team init|set|edit` writes it for you, and
+# `mozart team models` lists the harnesses and their models.
 version: 1
-name: default-software-team
+name: example-team
 
-defaults:
-  harness: claude-code
-  model: claude-sonnet-5-5
-  timeout_minutes: 30
+defaults:                        # for roles that do not set their own
+  harness: claude-code           # claude-code | agy | codex | opencode | copilot
+  timeout_minutes: 30            # hard limit on one run
+  stall_minutes: 10              # stop a run that prints nothing for this long
 
 concurrency:
   max_parallel_runs: 4
 
+# Built-in profiles: planner, engineer, reviewer, auditor, writer, devops. Override one, or define a new
+# one that extends another. `shell` is none | read_only | build_test.
 permission_profiles:
-  planner:
-    write_paths: [".mozart/product/**", ".mozart/design/**", ".mozart/backlog/**", ".mozart/reports/**"]
-    shell: read_only
-    network: false
-  engineer:
-    write_paths: ["**"]            # inside its own worktree only
-    shell: [build, test, lint, package_install]
-    network: registries_only
   reviewer:
-    write_paths: ["test/**", "tests/**", "**/*.test.*", "**/*_test.*"]
-    shell: [build, test, lint, scanners]
-    network: registries_only
-  auditor:                         # a reviewer that changes nothing: runs beside the tester
-    write_paths: []
-    shell: [build, test, scanners]
-    network: registries_only
+    write_paths: ["test/**", "tests/**", "spec/**", "**/*.test.*"]
+  frontend:
+    extends: engineer
+    write_paths: ["web/**", "test/web/**"]
+    deny_paths: [".mozart/**"]
+    shell: build_test
 
 roles:
-  program_manager:
-    count: 1
-    model: claude-opus-5-5
-    permissions: planner
-    prompt: prompts/program-manager.md
-    talks_to_human: true
-
-  tech_manager:
-    count: 1
-    model: claude-opus-5-5
-    permissions: planner
-    prompt: prompts/tech-manager.md
-
-  scrum_master:
-    count: 1
-    permissions: planner
-    prompt: prompts/scrum-master.md
+  program_manager: { count: 1, model: opus, permissions: planner }
+  tech_manager: { count: 1, model: opus, permissions: planner }
+  scrum_master: { count: 1, model: sonnet, permissions: planner }
 
   engineer:
     count: 3
-    permissions: engineer
-    prompt: prompts/engineer.md
+    model: sonnet
+    permissions: engineer        # e.g. frontend, defined above
     max_concurrent: 3
-    # agents can override harness/model individually:
-    agents:
+    description: implements code stories   # what the Scrum Master is told
+    # prompt: prompts/engineer.md          # your own role prompt, from the project
+    agents:                      # one per count; each can have its own harness and model
       - { name: engineer-1 }
       - { name: engineer-2 }
-      - { name: engineer-3 }       # e.g. { name: engineer-3, harness: agy }
+      - { name: engineer-3 }     # e.g. { name: engineer-3, harness: codex }
 
-  tester:
-    count: 1
-    harness: agy                   # a different model from the engineers'
-    permissions: reviewer
-    prompt: prompts/tester.md
+  # Reviewers on another harness than the engineers do not share their blind spots.
+  tester: { count: 1, harness: agy, permissions: reviewer }
+  security_engineer: { count: 1, harness: agy, permissions: auditor }
 
-  security_engineer:
-    count: 1
-    harness: agy
-    permissions: auditor
-    prompt: prompts/security-engineer.md
-    tools: [semgrep, gitleaks, npm-audit]   # used if installed
+  # Off by default: set a count to turn one on.
+  code_reviewer: { count: 0, permissions: reviewer }
+  architect: { count: 0, permissions: auditor }
+  tech_writer: { count: 0, permissions: writer }
+  devops: { count: 0, permissions: devops }
 
-  code_reviewer:
-    count: 0                       # enable with count: 1
-    permissions: reviewer
-    prompt: prompts/code-reviewer.md
-
-  architect:        { count: 0, permissions: planner }
-  technical_writer: { count: 0, permissions: engineer }
-  devops:           { count: 0, permissions: engineer }
+# A/B experiments: a role's stories split between arms ("harness" or "harness/model"). Each arm needs an
+# agent of the role that matches it.
+# experiments:
+#   - { id: engineer-harness, role: engineer, arms: [claude-code/sonnet, codex], until: 20 }

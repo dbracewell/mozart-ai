@@ -14,6 +14,7 @@
 | D8 | Agent isolation | Worktrees only / containers per worktree | **Worktrees + harness sandbox** in v1; containers Phase 5 | **Decided 2026-12-13: worktrees + harness sandbox by default; optional Docker container per story-worktree run** (`execution.isolation: docker`, doc 02) for Claude Code (setup-token) and Codex (auth.json copy); planning runs, agy and OpenCode stay on the host; the write check and merge queue stay on the host |
 | D9 | Planning-role harness | Any harness in plan mode vs. direct model API | **Harness CLI** to honor "everything via CLI"; revisit if planning quality/cost suffers | Proposed |
 | D10 | Name and license | — | Keep "Mozart"; choose license (MIT/Apache-2.0) if open-sourcing | Open |
+| D11 | Source of the epics and stories | Ledger files / one-way mirror to the forge / GitHub issues | **A tracker setting separate from the git provider**, so there is one place for them | **Decided 2026-12-22: `tracker.provider: local` (default) or `github`** (doc 06, "Issue tracker"). With `github` the issues are the source, read through `gh`, and the story files are a gitignored working copy; the one-way mirror (`git.mirror_issues`) is removed; GitLab and Gitea may get trackers later. Amends D4: with `github` the epics and stories are not committed |
 
 ## Assumptions
 

@@ -6,7 +6,7 @@ import { story } from "../helpers/tmp.ts";
 const issue = (number: number) => ({ number, url: `https://x/issues/${number}`, status: "done" });
 
 describe("PR bodies", () => {
-  it("a story PR closes the story's mirrored issue", () => {
+  it("a story PR closes the story's issue", () => {
     const input = { runs: [], integration: "mozart/integration", requireReview: false };
     expect(storyPrBody({ ...input, story: story("S-001", { issue: issue(7) }) })).toMatch(/^Closes #7$/m);
     expect(storyPrBody({ ...input, story: story("S-001") })).not.toMatch(/Closes/);

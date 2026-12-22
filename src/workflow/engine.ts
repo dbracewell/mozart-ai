@@ -22,7 +22,7 @@ import { createProvider } from "../git/providers/index.ts";
 import type { GitProvider } from "../git/providers/types.ts";
 import { ciFailedComment, cloudMerge, openPromotePr, type CloudContext } from "./cloud-merge.ts";
 import { withBodyFile } from "../git/providers/exec.ts";
-import { IssueMirror, latestSprintOf } from "./mirror.ts";
+import { IssueTracker, latestSprintOf, pullBacklog, usesTracker } from "./tracker.ts";
 import { repoMap } from "../memory/repo-map.ts";
 import { gateStatus } from "./gates.ts";
 import { Mutex } from "./mutex.ts";
@@ -103,13 +103,13 @@ export class Engine {
   private pausedUntil = new Map<string, number>();
   private rateLimitHits = new Map<string, number>();
   private storyCost = new Map<string, number>();
-  /** The sprint being run (one object, so the issue mirror and the engine write the same record). */
+  /** The sprint being run (one object, so the issue tracker and the engine write the same record). */
   private sprint: Sprint | undefined;
   private sprintCost = 0;
   /** The forge stories merge through; undefined for a local project. */
   private readonly provider: GitProvider | undefined;
-  /** One-way issue mirroring, with git.mirror_issues. */
-  private readonly mirror: IssueMirror | undefined;
+  /** The GitHub issue tracker (tracker.provider); undefined for a local one. */
+  private readonly tracker: IssueTracker | undefined;
   /** Sleeping PR polls, woken by checkPrs() or a stop. */
   private wakers = new Set<() => void>();
   /** Stories a sprint change is about: they do not start until it is applied (hold()). */
@@ -125,18 +125,17 @@ export class Engine {
     this.backoffMs = opts.rateLimitBackoffMs ?? 60_000;
     this.mergeRetryMs = opts.mergeRetryMs ?? 30_000;
     this.provider = createProvider(rt.ledger.repo, rt.project);
-    this.mirror =
-      this.provider && rt.project.git.mirror_issues
-        ? new IssueMirror(rt.ledger, this.provider, {
-            save: (s) => this.save(s),
-            log: this.log,
-            milestones: rt.project.git.mirror_milestones,
-            // A story outside the running sprint (a dependency from an earlier one) keeps its milestone.
-            sprintOf: (id) =>
-              this.sprint?.stories.includes(id) ? this.sprint : latestSprintOf(rt.ledger.sprints(), id),
-            saveSprint: (sp) => rt.ledger.writeSprint(sp),
-          })
-        : undefined;
+    const issues = {
+      save: (s: Story) => this.save(s),
+      log: this.log,
+      // A story outside the running sprint (a dependency from an earlier one) keeps its milestone.
+      sprintOf: (id: string) =>
+        this.sprint?.stories.includes(id) ? this.sprint : latestSprintOf(rt.ledger.sprints(), id),
+      saveSprint: (sp: Sprint) => rt.ledger.writeSprint(sp),
+    };
+    this.tracker = usesTracker(rt.project)
+      ? new IssueTracker(rt.ledger, rt.project, team, issues)
+      : undefined;
     // Earlier runs count, so a resumed engine keeps spreading work instead of starting over at agent 1.
     for (const r of rt.ledger.runs()) {
       const t = Date.parse(r.started_at);
@@ -224,7 +223,9 @@ export class Engine {
   refresh(ids: string[]): void {
     for (const id of ids) {
       if (!this.stories.has(id) || this.storyBusy(id)) continue;
-      this.stories.set(id, this.ledger.readStory(id));
+      const s = this.ledger.readStory(id);
+      this.stories.set(id, s);
+      this.tracker?.sync(s);
     }
     this.poke();
   }
@@ -268,25 +269,50 @@ export class Engine {
       sprint: () => sprint,
       story: (id) => this.stories.get(id) ?? read(id),
       busy: (id) => this.storyBusy(id),
-      save: (s) => this.save(s),
+      save: (s) => {
+        this.save(s);
+        this.tracker?.sync(s);
+      },
       setStatus: (s, to, reason) => this.to(s, to, reason),
+      refresh: () => this.refreshIssues(),
       added: (list) => {
         for (const s of list) {
           this.stories.set(s.id, s);
           if (!this.order.includes(s.id)) this.order.push(s.id);
-          this.mirror?.sync(s);
+          this.tracker?.sync(s);
         }
-        this.mirror?.syncSprint(sprint);
+        this.tracker?.syncSprint(sprint);
         this.poke();
       },
       removed: (ids) => {
-        for (const id of ids) this.stories.delete(id);
+        for (const id of ids) {
+          const s = this.stories.get(id);
+          if (s) this.tracker?.sync(s); // out of the sprint's milestone
+          this.stories.delete(id);
+        }
         this.order = this.order.filter((id) => !ids.includes(id));
         this.poke();
       },
       saveSprint: (sp) => this.ledger.writeSprint(sp),
-      mirrors: true,
+      publishes: true,
     };
+  }
+
+  /** Reads the issues of the stories no agent is working on (before a sprint change, or when asked). */
+  async refreshIssues(): Promise<void> {
+    if (!this.tracker) return;
+    for (const s of this.all())
+      if (["ready", "changes_requested"].includes(s.status) && !this.storyBusy(s.id))
+        await this.refreshIssue(s);
+  }
+
+  /** The story's text as its issue has it now. False if the human closed the issue: it is cancelled. */
+  private async refreshIssue(s: Story): Promise<boolean> {
+    if (!this.tracker) return true;
+    const state = await this.tracker.refresh(s);
+    if (state === "open" || s.status !== "ready") return true;
+    this.to(s, "cancelled", "its issue was closed on GitHub");
+    return false;
   }
 
   stop(): void {
@@ -310,6 +336,7 @@ export class Engine {
     if (!gates.sprintApproved)
       return this.summary("not_ready", "The sprint is not approved: `mozart approve sprint` (G3).");
 
+    await pullBacklog(this.ledger, this.project, this.team, this.log);
     this.sprint = sprint;
     this.load(sprint.stories, sprint.waves);
     await this.recover();
@@ -321,8 +348,8 @@ export class Engine {
     }
     this.ledger.appendEvent("engine.started", { data: { pid: process.pid } });
     await this.refreshRepoMap();
-    this.mirror?.syncSprint(sprint);
-    for (const s of this.stories.values()) this.mirror?.sync(s);
+    this.tracker?.syncSprint(sprint);
+    for (const s of this.stories.values()) this.tracker?.sync(s);
 
     await this.drain();
     let done = this.allFinished();
@@ -339,7 +366,7 @@ export class Engine {
           : `The retro failed (${r.error}); learnings stay pending.`,
       );
     }
-    await this.mirror?.flush();
+    await this.tracker?.flush();
     if (done && !this.stopping && this.provider && this.project.git.promote_pr) {
       try {
         const promote = await openPromotePr(this.cloudContext(), sprint, this.sprintCost);
@@ -359,8 +386,8 @@ export class Engine {
       sprint.finished_at = now();
       this.ledger.writeSprint(sprint);
       this.ledger.appendEvent("sprint.done", { data: { sprint: sprint.id } });
-      this.mirror?.syncSprint(sprint);
-      await this.mirror?.flush();
+      this.tracker?.syncSprint(sprint);
+      await this.tracker?.flush();
     }
     this.ledger.appendEvent("engine.stopped", { data: { stopping: this.stopping, budget: this.budgetHit } });
     if (this.stopping) return this.summary("stopped", "Stopped. Run `mozart run` to continue.");
@@ -417,7 +444,7 @@ export class Engine {
         this.ledger.writeStory(s);
         this.stories.set(s.id, s);
         this.order.push(s.id);
-        this.mirror?.sync(s);
+        this.tracker?.sync(s);
       }
       sprint.stories.push(...ids);
       sprint.waves.push(ids);
@@ -456,7 +483,7 @@ export class Engine {
   private to(s: Story, status: Story["status"], reason?: string): void {
     transition(this.ledger, s, status, reason);
     this.log(`${s.id} → ${status}${reason ? ` (${reason})` : ""}`);
-    this.mirror?.sync(s);
+    this.tracker?.sync(s);
   }
 
   private note(s: Story, kind: StoryNote["kind"], text: string): void {
@@ -905,6 +932,8 @@ export class Engine {
   }
 
   private async implement(s: Story, agent: Agent): Promise<void> {
+    // Not while a sprint change is planned: it compares the stories' text before and after the SM's run.
+    if (!this.holds.size && !(await this.refreshIssue(s))) return;
     const fix = s.status === "changes_requested";
     this.to(s, "in_progress", fix ? `fix by ${agent.name}` : `${agent.name}`);
     s.assignee = agent.name;

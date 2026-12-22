@@ -17,7 +17,7 @@ export type NeedsYouItem =
       text: string;
     }
   | { kind: "escalated"; story: string; title: string; reason: string; text: string }
-  | { kind: "waiting"; story: string; title: string; on: string[]; text: string }
+  | { kind: "waiting"; story: string; title: string; on: string[]; cancelled: string[]; text: string }
   | { kind: "budget"; spent: number; limit: number; text: string }
   | { kind: "planning"; message: string; run?: string; next: boolean; text: string }
   | { kind: "pr_review"; story: string; title: string; number: number; url: string; text: string }
@@ -67,13 +67,15 @@ export function storyItems(stories: Story[]): NeedsYouItem[] {
       });
     if (s.status === "ready") {
       const on = s.depends_on.filter((d) => ["cancelled", "escalated"].includes(byId.get(d)?.status ?? ""));
+      const cancelled = on.filter((d) => byId.get(d)?.status === "cancelled");
       if (on.length)
         out.push({
           kind: "waiting",
           story: s.id,
           title: s.title,
           on,
-          text: `${s.id} waits on ${on.join(", ")} (escalated or cancelled)`,
+          cancelled,
+          text: `${s.id} waits on ${on.map((d) => `${d} (${byId.get(d)!.status})`).join(", ")}${cancelled.length ? `  →  ${cancelled.map((d) => `mozart done ${d}`).join(" | ")}, if it does not need ${cancelled.length > 1 ? "them" : "it"}` : ""}`,
         });
     }
   }

@@ -13,6 +13,7 @@ import { byNaturalId, LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import { StorySchema, type FollowUp, type Sprint, type Story } from "../ledger/schemas.ts";
 import { analyzeGraph } from "../scheduler/waves.ts";
 import { checkBacklog, normalizeStory } from "./backlog.ts";
+import { pullBacklog } from "./tracker.ts";
 import { failureText, runRole, succeeded, type Runtime } from "./runner.ts";
 import { canTransition } from "./story-machine.ts";
 
@@ -44,8 +45,10 @@ export interface ChangeTarget {
   /** Stories that left the sprint. */
   removed(ids: string[]): void;
   saveSprint(sp: Sprint): void;
-  /** True when the target mirrors issues itself (the engine); else the caller runs mirrorPlan. */
-  readonly mirrors: boolean;
+  /** The engine: reads its unstarted stories' issues again (tracker.provider github). */
+  refresh?(): Promise<void>;
+  /** True when the target updates the issue tracker itself (the engine); else the caller runs publishBacklog. */
+  readonly publishes: boolean;
 }
 
 export function ledgerTarget(ledger: Ledger): ChangeTarget {
@@ -70,7 +73,7 @@ export function ledgerTarget(ledger: Ledger): ChangeTarget {
     added: () => {},
     removed: () => {},
     saveSprint: (sp) => ledger.writeSprint(sp),
-    mirrors: false,
+    publishes: false,
   };
 }
 
@@ -84,8 +87,8 @@ export interface SprintChangeResult {
   noted: string[];
   cancelled: string[];
   dropped: string[];
-  /** The target that was changed, for the caller's issue mirroring. */
-  mirrored: boolean;
+  /** The target that was changed, and whether it updated the issue tracker. */
+  published: boolean;
 }
 
 const FINISHED: Story["status"][] = ["done", "merged", "cancelled"];
@@ -139,7 +142,7 @@ function result(
     noted: [],
     cancelled: [],
     dropped: [],
-    mirrored: false,
+    published: false,
     ...extra,
   };
 }
@@ -181,6 +184,14 @@ export async function changeSprint(
 ): Promise<SprintChangeResult> {
   const { ledger, project } = rt;
   const log = opts.log ?? (() => {});
+  try {
+    // The issues are the source: change what they say now. A running engine has the stories in memory.
+    const t = opts.target();
+    if (t.refresh) await t.refresh();
+    else await pullBacklog(ledger, project, team, log);
+  } catch (e) {
+    return result("failed", (e as Error).message);
+  }
   let pre: ReturnType<typeof checkChangeRequest>;
   try {
     pre = checkChangeRequest(ledger, req);
@@ -370,7 +381,7 @@ function apply(
   c: { request: string; staged: Story[]; named: string[]; followUps: string[]; summary: string },
 ): SprintChangeResult {
   const { ledger, project } = rt;
-  const out = result("changed", "", { mirrored: target.mirrors });
+  const out = result("changed", "", { published: target.publishes });
   const sprint = target.sprint();
   if (!sprint || sprint.status === "done")
     return result(
@@ -568,7 +579,7 @@ export function dropStories(ledger: Ledger, target: ChangeTarget, ids: string[])
   target.removed(drop);
   const out = result("changed", `${sprint.id}: ${drop.join(", ")} back to the backlog.`, {
     dropped: drop,
-    mirrored: target.mirrors,
+    published: target.publishes,
   });
   record(ledger, sprint, { request: `drop ${drop.join(", ")}`, ...out, pulled: [], follow_ups: [] });
   if (sprint.status === "planned") out.message += "\nReview the plan, then approve the sprint again (G3).";

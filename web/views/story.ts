@@ -96,6 +96,7 @@ export function StoryView({ id }: { id: string }) {
         <span class="muted"
           >${s.estimate} pt · ${s.risk}
           risk${s.epic ? ` · ${s.epic}` : ""}${card?.sprint ? ` · ${card.sprint}` : ""} ·
+          ${s.issue ? html`<a href=${s.issue.url} target="_blank" rel="noreferrer">issue #${s.issue.number}</a> · ` : null}
           ${usd(card?.costUsd ?? 0)}</span
         >
       </div>
@@ -111,6 +112,24 @@ export function StoryView({ id }: { id: string }) {
               }}
             >
               Cancel the story
+            </button>
+          </div>`
+        : null
+    }
+    ${
+      s.status === "cancelled" && !config.readOnly
+        ? html`<div class="row actions">
+            <button
+              class="btn ghost"
+              title="For work you did yourself, or that is not needed: the stories that depend on it can start"
+              onClick=${() => {
+                const note = prompt(
+                  `Mark ${id} done? The stories that depend on it can then start. A note for their engineers (optional):`,
+                );
+                if (note !== null) void command("done", { story: id, note });
+              }}
+            >
+              Mark as done
             </button>
           </div>`
         : null

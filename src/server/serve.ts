@@ -18,7 +18,14 @@ import { LedgerError, type Ledger } from "../ledger/ledger.ts";
 import { createProvider } from "../git/providers/index.ts";
 import { Engine } from "../workflow/engine.ts";
 import { approve, GateError, type GateName } from "../workflow/gates.ts";
-import { allowStory, answerStory, cancelStory, HumanCommandError, retryStory } from "../workflow/human.ts";
+import {
+  allowStory,
+  answerStory,
+  cancelStory,
+  HumanCommandError,
+  markDone,
+  retryStory,
+} from "../workflow/human.ts";
 import { planProject } from "../workflow/planning.ts";
 import {
   changeSprint,
@@ -29,7 +36,7 @@ import {
   type ChangeTarget,
   type SprintChangeResult,
 } from "../workflow/sprint-change.ts";
-import { mirrorPlan } from "../workflow/mirror.ts";
+import { publishBacklog, pullBacklog, usesTracker } from "../workflow/tracker.ts";
 import type { Runtime } from "../workflow/runner.ts";
 import {
   buildState,
@@ -283,6 +290,11 @@ export class Serve {
     return "The PM is thinking...";
   }
 
+  /** Writes the backlog to the issue tracker (nothing to do for a local one). */
+  private publish(): Promise<boolean> {
+    return publishBacklog(this.ledger, this.rt.project, this.team, (l) => this.log(l));
+  }
+
   // ---- commands ----
 
   readonly commands: Record<string, Handler> = {
@@ -317,6 +329,34 @@ export class Serve {
       const msg = await cancelStory(this.ledger, this.rt.project, id);
       this.changed([id]);
       return msg;
+    },
+    done: (b) => {
+      const id = str(b.story, "story");
+      const msg = markDone(this.ledger, id, typeof b.note === "string" ? b.note : undefined);
+      this.changed([id]);
+      return msg;
+    },
+    "tracker-sync": async () => {
+      if (!usesTracker(this.rt.project)) throw new CommandError("tracker.provider is local", 409);
+      if (this.planning || this.changing)
+        throw new CommandError("the backlog is being planned or changed: sync when that is done", 409);
+      if (this.engine) {
+        await this.engine.refreshIssues();
+        this.changed();
+        return "Read the issues of the stories that are waiting to start.";
+      }
+      const lines: string[] = [];
+      // Like planning: the engine stays stopped while the files change under it.
+      this.planning = true;
+      let ok: boolean;
+      try {
+        await pullBacklog(this.ledger, this.rt.project, this.team, (l) => lines.push(l));
+        ok = await publishBacklog(this.ledger, this.rt.project, this.team, (l) => lines.push(l));
+      } finally {
+        this.planning = false;
+        this.wakeUp();
+      }
+      return [...lines, ok ? "The issues and Mozart agree." : ""].filter(Boolean).join("\n");
     },
     "check-prs": () => {
       if (!this.engine) throw new CommandError("the sprint is not running", 409);
@@ -370,7 +410,7 @@ export class Serve {
       };
       void planProject(this.rt, this.team, { next: b.next === true, log: (l) => this.log(l) })
         .then(async (res) => {
-          if (res.status !== "failed") await mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+          if (res.status !== "failed") await this.publish();
           return res;
         })
         .then(
@@ -404,7 +444,7 @@ export class Serve {
       if (drop.length) {
         const res = this.guard(() => dropStories(this.ledger, this.changeTarget(), drop));
         lines.push(this.changeMessage(res));
-        if (!res.mirrored) void mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+        if (!res.published) void this.publish();
         this.changed();
       }
       if (!request && !followUps.length) {
@@ -425,8 +465,7 @@ export class Serve {
       this.engine?.hold(stories, work);
       void work
         .then(async (res) => {
-          if (res.status === "changed" && !res.mirrored)
-            await mirrorPlan(this.ledger, this.rt.project, (l) => this.log(l));
+          if (res.status === "changed" && !res.published) await this.publish();
           return this.changeMessage(res);
         })
         .catch((e: unknown) => `Changing the sprint failed: ${(e as Error).message}`)

@@ -76,9 +76,44 @@ export interface IssueInput {
   title: string;
   bodyFile: string;
   labels: string[];
-  closed?: boolean;
   /** The milestone's title; unset leaves the issue's milestone as it is. */
   milestone?: string;
+}
+
+/** Changes to an issue; what is unset stays as it is. */
+export interface IssueEdit extends Partial<IssueInput> {
+  closed?: boolean;
+  /** Close it as "not planned" instead of "completed". */
+  notPlanned?: boolean;
+  /** Take it out of its milestone. */
+  noMilestone?: boolean;
+}
+
+/** An issue as the forge has it (the GitHub issue tracker reads these). */
+export interface Issue {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  labels: string[];
+  open: boolean;
+  /** Closed as "not planned". */
+  notPlanned: boolean;
+  /** Its author can write to the repository (owner, member or collaborator). */
+  trusted: boolean;
+}
+
+/** What `tracker.provider` needs from a forge. */
+export interface IssueStore {
+  /** Every issue with this label, open and closed, oldest first. */
+  listIssues(label: string): Promise<Issue[]>;
+  getIssue(n: number): Promise<Issue>;
+  createIssue(o: IssueInput): Promise<{ number: number; url: string }>;
+  editIssue(n: number, o: IssueEdit): Promise<void>;
+  /** The milestone with this title, open or closed (a crash may have left one without a ledger record). */
+  findMilestone(title: string): Promise<Milestone | undefined>;
+  createMilestone(o: MilestoneInput): Promise<Milestone>;
+  updateMilestone(n: number, o: MilestoneInput): Promise<void>;
 }
 
 /** A milestone (GitHub): Mozart keeps one per sprint. */
@@ -111,15 +146,11 @@ export interface GitProvider {
    */
   reviewComments(n: number, since?: string): Promise<string[]>;
   comment(n: number, bodyFile: string): Promise<void>;
+  /** Takes a change request out of draft: forges do not merge drafts. */
+  markReady(n: number): Promise<void>;
   merge(n: number, method: MergeMethod): Promise<void>;
   /** Closes a change request without merging it (a cancelled story). */
   close(n: number): Promise<void>;
-  createIssue?(o: IssueInput): Promise<{ number: number; url: string }>;
-  updateIssue?(n: number, o: IssueInput): Promise<void>;
-  /** The milestone with this title, open or closed (a crash may have left one without a ledger record). */
-  findMilestone?(title: string): Promise<Milestone | undefined>;
-  createMilestone?(o: MilestoneInput): Promise<Milestone>;
-  updateMilestone?(n: number, o: MilestoneInput): Promise<void>;
 }
 
 export class ForgeError extends Error {

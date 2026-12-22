@@ -11,6 +11,7 @@ import type { Story, StoryStatus } from "../ledger/schemas.ts";
  * - A post-sprint task that found nothing to change goes from `in_progress` straight to `done`.
  * - A story escalated while merging (a forge or network error, not its code) is retried from
  *   `verified`: its reviews stand.
+ * - The human can mark a cancelled story done (`markDone`), so the stories that depend on it can start.
  */
 export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   draft: ["ready", "cancelled"],
@@ -35,11 +36,16 @@ export const TRANSITIONS: Record<StoryStatus, readonly StoryStatus[]> = {
   conflict: ["verified", "escalated", "cancelled"],
   merged: ["done"],
   done: [],
-  cancelled: [],
+  cancelled: ["done"],
 };
 
 /** Statuses a story never leaves on its own. */
 export const TERMINAL: readonly StoryStatus[] = ["done", "cancelled"];
+
+/** Marked done by the human after it was cancelled: no agent finished it, and Mozart merged nothing for it. */
+export function doneByHuman(s: Story): boolean {
+  return s.history.some((h) => h.from === "cancelled" && h.to === "done");
+}
 
 export class TransitionError extends Error {}
 

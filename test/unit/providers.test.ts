@@ -246,6 +246,13 @@ describe("Gitea provider", () => {
       mergeable: "unknown",
       rollup: "failure",
     });
+    expect(parseGtPr({ ...pr, mergeable: false })).toMatchObject({ mergeable: "no", draft: false });
+    // Gitea reports every draft as not mergeable: that is not a conflict.
+    for (const d of [{ draft: true }, { title: "WIP: S-001" }, { title: "[WIP] S-001" }])
+      expect(parseGtPr({ ...pr, ...d, mergeable: false })).toMatchObject({
+        mergeable: "unknown",
+        draft: true,
+      });
     expect(parseGtPr({ ...pr, state: "closed", merged: true }).state).toBe("merged");
     expect(parseGtPr(pr, {}, [{ state: "APPROVED", dismissed: true }]).review).toBe("none");
   });

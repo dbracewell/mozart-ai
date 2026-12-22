@@ -92,6 +92,14 @@ export class CodexStreamParser implements StreamParser {
           ? [{ type: "tool_result", tool, ok: !it.error && it.status === "completed" }]
           : [{ type: "tool_call", tool, input: it.arguments }];
       }
+      case "web_search":
+        // The query is known only once the search is done.
+        return done
+          ? [
+              { type: "tool_call", tool: "web_search", input: { query: it.query } },
+              { type: "tool_result", tool: "web_search", ok: true },
+            ]
+          : [];
       case "file_change": {
         if (!done) return [{ type: "tool_call", tool: "apply_patch", input: { changes: it.changes } }];
         const evs: HarnessEvent[] = [
@@ -186,7 +194,8 @@ export function codexArgs(req: RunRequest): string[] {
   const sandbox = req.isolated
     ? ["-c", 'sandbox_mode="danger-full-access"']
     : codexSandboxArgs(req.permissions);
-  args.push("-c", 'approval_policy="never"', ...sandbox);
+  // Codex searches a cached index unless told otherwise, and that misses recent releases.
+  args.push("-c", 'approval_policy="never"', "-c", 'web_search="live"', ...sandbox);
   const gitNote = req.permissions.writePaths.length && !req.isolated ? CODEX_GIT_NOTE : undefined;
   const system = [req.systemPrompt, gitNote].filter(Boolean).join("\n\n");
   if (system) args.push("-c", `developer_instructions=${toml(system)}`);

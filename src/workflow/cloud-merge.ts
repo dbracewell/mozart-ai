@@ -18,6 +18,12 @@ import { LAYOUT, type Ledger } from "../ledger/ledger.ts";
 import type { Sprint, Story } from "../ledger/schemas.ts";
 import type { Mutex } from "./mutex.ts";
 
+/** Without its issue when that is on another forge than the PR, where `Closes #n` names something else. */
+function closable(project: ProjectConfig, s: Story): Story {
+  const other = project.tracker.provider !== "local" && project.git.provider !== project.tracker.provider;
+  return other ? { ...s, issue: undefined } : s;
+}
+
 export type CloudOutcome =
   | { status: "merged"; sha: string; by: "mozart" | "human" }
   | { status: "conflict"; files: string[] }
@@ -216,7 +222,7 @@ export async function cloudMerge(ctx: CloudContext, s: Story, wt: StoryWorktree)
     // 2. The PR: reuse the one found above, else open one.
     let cr = known;
     const body = storyPrBody({
-      story: s,
+      story: closable(project, s),
       runs: ledger.runs(),
       sprint: ledger.currentSprint()?.id,
       integration: g.integration_branch,
@@ -302,6 +308,7 @@ async function waitForPr(
   const started = Date.parse(s.pr?.pushed_at ?? "") || Date.now();
   let delay = g.poll_seconds * 1000;
   let announced = false;
+  let readied = false;
   for (;;) {
     if (ctx.stopping()) return { status: "interrupted" };
     const cr = await ctx.provider.getChangeRequest(n);
@@ -359,9 +366,17 @@ async function waitForPr(
           });
           ctx.log(`${s.id}: PR #${n} waits for your review: ${cr.url}`);
         }
-      } else if (cr.mergeable === "yes" || cr.mergeable === "unknown") {
+      } else {
         record(ctx, s, cr, { waiting: undefined });
-        if (cr.mergeable === "yes") return { status: "mergeable" };
+        if (cr.draft && g.draft_prs && !readied) {
+          // Looked at again after this: the forge may start checks, or only now tell of a conflict.
+          readied = true;
+          await ctx.provider.markReady(n);
+          ctx.log(`${s.id}: marked PR #${n} ready to merge`);
+          delay = g.poll_seconds * 1000;
+        }
+        // A draft that is not Mozart's to mark: the forge refuses the merge, and its reason goes to the human.
+        else if (cr.mergeable === "yes" || cr.draft) return { status: "mergeable" };
       }
     } else record(ctx, s, cr, { waiting: "ci" });
     await ctx.sleep(delay);
@@ -404,7 +419,7 @@ export async function openPromotePr(
   const reports = existsSync(dir) ? readdirSync(dir).map((f) => `.mozart/${LAYOUT.reports}/${f}`) : [];
   const body = promoteBody({
     sprint,
-    stories: ledger.stories(),
+    stories: ledger.stories().map((s) => closable(project, s)),
     integration: g.integration_branch,
     main: g.main_branch,
     costUsd,

@@ -121,8 +121,21 @@ function Item({ item, isNew }: { item: NeedsYouItem; isNew: boolean }) {
         <h3><${StoryLink} id=${item.story} /> ${item.title}</h3>
         <p>
           Waits on ${item.on.map((id, i) => html`${i ? ", " : ""}<${StoryLink} id=${id} />`)}, which
-          ${item.on.length === 1 ? "is" : "are"} escalated or cancelled.
+          ${item.on.length === 1 ? "is" : "are"}
+          ${item.cancelled.length === item.on.length ? "cancelled" : item.cancelled.length ? "escalated or cancelled" : "escalated"}.
         </p>
+        ${
+          item.cancelled.length
+            ? html`<p class="muted">
+                  If you did ${item.cancelled.length === 1 ? "it" : "them"} yourself, or ${item.story} does
+                  not need ${item.cancelled.length === 1 ? "it" : "them"}, mark as done to let ${item.story}
+                  start.
+                </p>
+                <div class="row">
+                  ${item.cancelled.map((id) => html`<${Busy} onClick=${() => command("done", { story: id })}>Mark ${id} done<//>`)}
+                </div>`
+            : null
+        }
       </article>`;
     case "planning":
       return html`<article class=${cls}>
